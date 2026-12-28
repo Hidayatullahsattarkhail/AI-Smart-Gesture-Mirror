@@ -153,29 +153,32 @@ Every phase ends with a mirror that runs end-to-end and can be demoed.
 - [x] Intents: play/pause/resume/next/previous/volume/what's playing; set/list/cancel alarm; set/cancel timer; snooze; "stop" dismisses a ringing alarm or pauses music
 - [x] REST + WS commands, kiosk now-playing + alarms widgets, ringing overlay, companion Music and Alarms tabs
 
-### Phase 2 — The mirror recognizes you
-- Face detection → presence (screen wakes when someone arrives, dims when empty)
-- Face enrolment from the companion (take 5 photos through the mirror camera)
-- Recognition (YuNet + SFace) → `vision.identity`; per-user layouts, notes, calendar
-- Greeting by name, with time-of-day and first-seen-today logic
-- "How do I look?" → frame sent to a vision-capable LLM → outfit / mood comment
+### Phase 2 — The mirror recognizes you (engine ✅, UI in progress)
+- [x] Face detection → presence (`vision.presence`, with a leave timeout)
+- [x] Face enrolment through the mirror camera (`POST /api/users/{id}/faces`, samples over consecutive frames)
+- [x] Recognition (YuNet + SFace, cosine match, N-frame confirmation) → `vision.identity`; per-user layouts, notes, calendar, alarms switch automatically
+- [x] Greeting by name with time-of-day, at most every 30 min per person, in the person's language
+- [x] "How do I look?" → current frame to a vision-capable model (OpenAI / Gemini / Claude / Ollama vision)
+- [ ] Companion: enrolment flow with live camera preview; kiosk: presence-based dimming
 
 **Accept when:** two enrolled people walk up in turn and each sees their own layout and hears their own name.
 
-### Phase 3 — Real conversation and memory
-- Streaming STT → streaming LLM → sentence-chunked TTS (first words within ~1 s)
-- Barge-in: speaking over the mirror stops it and listens
-- Follow-up window: no wake word needed for 8 s after a reply
-- Memory: conversation history per user, extracted facts ("I have a flight Friday"), used in later answers
-- Proactive morning briefing on first appearance: weather, calendar, news, reminders
-- Urdu replies when the user spoke Urdu; mixed-language (Roman Urdu) handled by the LLM
+### Phase 3 — Real conversation and memory (engine ✅)
+- [x] Sentence-chunked TTS with one-ahead synthesis (first words sooner on long replies)
+- [x] Barge-in: speaking over the mirror stops it and it listens immediately (echo-calibrated detector)
+- [x] Follow-up window: no wake word needed for 8 s after a reply
+- [x] Memory: conversation history per user plus extracted durable facts, both fed to the model; `GET/POST/DELETE /api/users/{id}/facts`
+- [x] Proactive morning briefing on first appearance of the day: weather, events, open notes, top headline
+- [x] Urdu replies when the user spoke Urdu; Roman Urdu handled by the LLM
+- [ ] Token-streaming LLM providers (today the reply is generated fully, then spoken sentence by sentence)
 
-### Phase 4 — Fitness and posture coach
-- PoseLandmarker at 30 fps, skeleton overlay on the kiosk
-- Exercise library: squats, push-ups, bicep curls, shoulder press, planks (timer)
-- Rep counting from joint angles with hysteresis; form cues spoken ("go lower")
-- Posture monitor while getting ready (shoulder tilt, forward head) with gentle alerts
-- Workout history per user in the companion
+### Phase 4 — Fitness and posture coach (engine ✅, UI in progress)
+- [x] PoseLandmarker (Tasks API), every frame during workouts, every 15th frame for posture checks
+- [x] Exercise library: squats, lunges, push-ups, bicep curls, shoulder press, sit-ups, jumping jacks, plank (hold timer)
+- [x] Rep counting from joint angles with hysteresis; spoken counts and form cues ("go a little lower") with cooldown; auto-stop at target
+- [x] Posture monitor (shoulder tilt, forward head, torso collapse) with one gentle reminder per 10 minutes
+- [x] Workout history per user (`/api/fitness/history`, `/api/users/{id}/workouts`)
+- [ ] Kiosk: skeleton + rep overlay; companion: Fitness tab with start/stop and history
 
 ### Phase 5 — Product
 - Raspberry Pi 5 installer hardening, kiosk autostart, read-only root option
