@@ -111,24 +111,29 @@ class SpeechQueue:
         if m.cfg.barge_in and m.mic:
             threading.Thread(target=m._barge_monitor, args=(self._stop_monitor,), name="barge-in", daemon=True).start()
         pending = None
+        next_item: tuple[str, str] | None = None
         try:
             while True:
-                item = self.items.get()
+                item = next_item if next_item is not None else self.items.get()
+                next_item = None
                 if item is None:
                     break
                 text, lang = item
-                audio = pending.result() if pending is not None else m._tts_pool.submit(m._synthesize, text, lang).result()
+                audio = pending.result() if pending is not None else m._synthesize(text, lang)
                 pending = None
                 # prefetch the next sentence if it is already waiting
                 try:
-                    nxt = self.items.get_nowait()
+                    peek = self.items.get_nowait()
                 except queue.Empty:
-                    nxt = "EMPTY"
-                if nxt is None:
-                    self.items.put(None)
-                elif nxt != "EMPTY":
-                    self.items.queue.appendleft(nxt)  # put it back at the front
-                    pending = m._tts_pool.submit(m._synthesize, nxt[0], nxt[1])
+                    peek = None
+                    waiting = False
+                else:
+                    waiting = True
+                if waiting and peek is None:
+                    self.items.put(None)  # keep the end marker for the next round
+                elif waiting:
+                    next_item = peek
+                    pending = m._tts_pool.submit(m._synthesize, peek[0], peek[1])
                 if audio is None:
                     for engine in m.tts:
                         if engine.speak_direct(text, lang):
@@ -297,9 +302,9 @@ class VoiceManager:
                 return
             if reply.text:
                 self._speak(reply.text, reply.lang or transcript.lang)
-                if self._barged:
-                    self._barged = False
-                    continue  # the user talked over us: listen right away
+            if self._barged:
+                self._barged = False
+                continue  # the user talked over us: listen right away
             if reply.actions and any(a.get("action") == "stop_speaking" for a in reply.actions):
                 return
             # keep the conversation open for a follow-up without the wake word

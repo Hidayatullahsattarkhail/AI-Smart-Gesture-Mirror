@@ -170,7 +170,7 @@ Every phase ends with a mirror that runs end-to-end and can be demoed.
 - [x] Memory: conversation history per user plus extracted durable facts, both fed to the model; `GET/POST/DELETE /api/users/{id}/facts`
 - [x] Proactive morning briefing on first appearance of the day: weather, events, open notes, top headline
 - [x] Urdu replies when the user spoke Urdu; Roman Urdu handled by the LLM
-- [ ] Token-streaming LLM providers (today the reply is generated fully, then spoken sentence by sentence)
+- [x] Token-streaming LLM providers: sentences are spoken while the rest of the answer is still being generated; `assistant.partial` events let the kiosk show the text as it forms
 
 ### Phase 4 — Fitness and posture coach (engine ✅, UI in progress)
 - [x] PoseLandmarker (Tasks API), every frame during workouts, every 15th frame for posture checks
