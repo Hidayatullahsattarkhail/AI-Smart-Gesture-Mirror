@@ -80,6 +80,76 @@ class BargeInDetector:
         return self._loud >= self.min_frames
 
 
+class SpeechQueue:
+    """Speaks sentences in order as they arrive, synthesizing one ahead. Used for streamed replies."""
+
+    def __init__(self, manager: VoiceManager, lang: str) -> None:
+        self.m = manager
+        self.lang = lang
+        self.items: queue.Queue[tuple[str, str] | None] = queue.Queue()
+        self.spoke_any = False
+        self.thread = threading.Thread(target=self._run, name="speech-queue", daemon=True)
+        self._stop_monitor = threading.Event()
+
+    def put(self, sentence: str, lang: str | None = None) -> None:
+        if sentence.strip():
+            self.items.put((sentence.strip(), lang or self.lang))
+            if not self.thread.is_alive() and not self.spoke_any and self.thread.ident is None:
+                self.thread.start()
+
+    def close(self) -> None:
+        self.items.put(None)
+
+    def wait(self, timeout: float = 120.0) -> None:
+        if self.thread.ident is not None:
+            self.thread.join(timeout=timeout)
+
+    def _run(self) -> None:
+        m = self.m
+        m._set_state("speaking", self.lang)
+        m._barged = False
+        if m.cfg.barge_in and m.mic:
+            threading.Thread(target=m._barge_monitor, args=(self._stop_monitor,), name="barge-in", daemon=True).start()
+        pending = None
+        try:
+            while True:
+                item = self.items.get()
+                if item is None:
+                    break
+                text, lang = item
+                audio = pending.result() if pending is not None else m._tts_pool.submit(m._synthesize, text, lang).result()
+                pending = None
+                # prefetch the next sentence if it is already waiting
+                try:
+                    nxt = self.items.get_nowait()
+                except queue.Empty:
+                    nxt = "EMPTY"
+                if nxt is None:
+                    self.items.put(None)
+                elif nxt != "EMPTY":
+                    self.items.queue.appendleft(nxt)  # put it back at the front
+                    pending = m._tts_pool.submit(m._synthesize, nxt[0], nxt[1])
+                if audio is None:
+                    for engine in m.tts:
+                        if engine.speak_direct(text, lang):
+                            break
+                elif not m.speaker.play_bytes(audio):
+                    log.warning("Playback failed")
+                self.spoke_any = True
+                if m._barged:
+                    log.info("Barge-in: user interrupted")
+                    while not self.items.empty():
+                        self.items.get_nowait()
+                    break
+        finally:
+            self._stop_monitor.set()
+            if m.mic:
+                m.mic.drain()
+            if m.wake:
+                m.wake.reset()
+            m._set_state("idle", self.lang)
+
+
 class VoiceManager:
     def __init__(self, settings: Settings, bus: EventBus, assistant: Assistant,
                  on_status: Callable[[bool], None] | None = None) -> None:
@@ -288,14 +358,25 @@ class VoiceManager:
         if self.loop is None:
             log.error("Voice manager has no event loop to reach the assistant")
             return None
+        speech = SpeechQueue(self, lang) if self.tts else None
+        on_sentence = speech.put if speech else None
         future = asyncio.run_coroutine_threadsafe(
-            self.assistant.handle(text, lang=lang, source="voice"), self.loop
+            self.assistant.handle(text, lang=lang, source="voice", on_sentence=on_sentence), self.loop
         )
         try:
-            return future.result(timeout=90)
+            reply = future.result(timeout=90)
         except Exception:
             log.exception("Assistant call failed")
+            if speech:
+                speech.close()
             return None
+        if speech and reply is not None and reply.streamed:
+            speech.close()
+            speech.wait()
+            reply.text = ""  # already spoken sentence by sentence
+        elif speech:
+            speech.close()
+        return reply
 
     def _synthesize(self, text: str, lang: str):
         """Encoded audio from the first engine that manages, or None (direct engines handled by caller)."""

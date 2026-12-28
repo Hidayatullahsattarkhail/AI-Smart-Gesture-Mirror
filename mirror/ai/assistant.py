@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -38,6 +39,9 @@ UR_CONDITIONS = {
 }
 
 
+SENTENCE_END = re.compile(r"(?<=[.!?۔؟])\s+")
+
+
 @dataclass
 class Reply:
     text: str                     # what is spoken
@@ -46,6 +50,7 @@ class Reply:
     user_text: str = ""
     actions: list[dict[str, Any]] = field(default_factory=list)
     source: str = "builtin"       # builtin | llm | none
+    streamed: bool = False        # sentences were already handed to on_sentence while generating
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -82,7 +87,9 @@ class Assistant:
 
     # ----------------------------------------------------------------- main
     async def handle(self, text: str, *, lang: str | None = None, user_id: int | None = None,
-                     source: str = "voice") -> Reply:
+                     source: str = "voice", on_sentence: Callable[[str, str], None] | None = None) -> Reply:
+        """Answer ``text``. With ``on_sentence``, LLM replies are streamed: each finished sentence is
+        passed to the callback (with the language) while the rest is still being generated."""
         text = text.strip()
         user_id = self.current_user_id if user_id is None else user_id
         spoken_lang = lang or detect_language(text)
@@ -98,7 +105,7 @@ class Assistant:
             elif intent:
                 reply = self._builtin(intent, text, reply_lang, user_id)
             else:
-                reply = await self._llm(text, spoken_lang, reply_lang, user_id)
+                reply = await self._llm(text, spoken_lang, reply_lang, user_id, on_sentence=on_sentence)
         except Exception as e:
             log.exception("Assistant failed")
             reply = Reply(self._t(reply_lang, "error"), "Error", reply_lang, source="none")
@@ -292,7 +299,8 @@ class Assistant:
         return Reply(answer, answer, lang, source="llm")
 
     # ------------------------------------------------------------------ LLM
-    async def _llm(self, text: str, spoken_lang: str, reply_lang: str, user_id: int) -> Reply:
+    async def _llm(self, text: str, spoken_lang: str, reply_lang: str, user_id: int,
+                   on_sentence: Callable[[str, str], None] | None = None) -> Reply:
         if not self.llm_available:
             return Reply(self._t(reply_lang, "unknown"), "Unknown command", reply_lang, source="none")
 
@@ -300,14 +308,50 @@ class Assistant:
         history = [{"role": m["role"], "content": m["text"]} for m in self.store.recent_messages(user_id, 10)
                    if m["role"] in ("user", "assistant")]
         messages = [*history, {"role": "user", "content": text}]
+        expected_lang = reply_lang if self.settings.app.language != "auto" else spoken_lang
         try:
-            answer = await asyncio.to_thread(self.provider.complete, messages, system)  # type: ignore[union-attr]
+            if on_sentence is not None:
+                answer, streamed = await asyncio.to_thread(self._stream_sentences, messages, system, expected_lang,
+                                                           on_sentence)
+            else:
+                answer, streamed = await asyncio.to_thread(self.provider.complete, messages, system), False  # type: ignore[union-attr]
         except Exception as e:
             log.warning("LLM call failed: %s", e)
             return Reply(self._t(reply_lang, "llm_error"), "AI unavailable", reply_lang, source="none")
         answer = answer.strip() or self._t(reply_lang, "unknown")
         lang = detect_language(answer) if reply_lang == "ur" or self.settings.app.language == "auto" else reply_lang
-        return Reply(answer, answer, lang, source="llm")
+        return Reply(answer, answer, lang, source="llm", streamed=streamed)
+
+    def _stream_sentences(self, messages: list[dict[str, str]], system: str, lang_hint: str,
+                          on_sentence: Callable[[str, str], None]) -> tuple[str, bool]:
+        """Consume the provider's stream, emitting complete sentences as they close. Runs in a thread."""
+        buffer = ""
+        full = ""
+        delivered = 0
+        last_partial = 0.0
+        import time as _time
+        for piece in self.provider.stream(messages, system):  # type: ignore[union-attr]
+            buffer += piece
+            full += piece
+            parts = SENTENCE_END.split(buffer)
+            if len(parts) > 1:
+                for sentence in parts[:-1]:
+                    sentence = sentence.strip()
+                    if sentence:
+                        on_sentence(sentence, detect_language(sentence) if lang_hint == "ur" or
+                                    self.settings.app.language == "auto" else lang_hint)
+                        delivered += 1
+                buffer = parts[-1]
+            now = _time.monotonic()
+            if now - last_partial > 0.25:
+                last_partial = now
+                self.bus.publish("assistant.partial", {"text": full})
+        tail = buffer.strip()
+        if tail:
+            on_sentence(tail, detect_language(tail) if lang_hint == "ur" or self.settings.app.language == "auto"
+                        else lang_hint)
+            delivered += 1
+        return full, delivered > 0
 
     def _system_prompt(self, reply_lang: str, spoken_lang: str, user_id: int) -> str:
         now = datetime.now().strftime("%A %d %B %Y, %H:%M")

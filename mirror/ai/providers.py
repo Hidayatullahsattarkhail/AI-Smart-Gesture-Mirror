@@ -7,7 +7,9 @@ thread. Each provider is optional: a missing SDK or key just disables it.
 from __future__ import annotations
 
 import base64
+import json
 import logging
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -44,6 +46,10 @@ class LLMProvider:
         """Describe/answer about a camera frame. Providers without vision raise NotImplementedError."""
         raise NotImplementedError
 
+    def stream(self, messages: list[Message], system: str) -> Iterator[str]:
+        """Yield the reply in pieces as the model produces them. Default: one piece."""
+        yield self.complete(messages, system)
+
 
 class OpenAIProvider(LLMProvider):
     name = "openai"
@@ -71,6 +77,15 @@ class OpenAIProvider(LLMProvider):
             temperature=self.cfg.temperature,
         )
         return (r.choices[0].message.content or "").strip()
+
+    def stream(self, messages: list[Message], system: str) -> Iterator[str]:
+        chunks = self.client.chat.completions.create(  # type: ignore[union-attr]
+            model=self.model, messages=[{"role": "system", "content": system}, *messages],
+            max_tokens=self.cfg.max_tokens, temperature=self.cfg.temperature, stream=True,
+        )
+        for chunk in chunks:
+            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
 
     def complete_with_image(self, prompt: str, system: str, image_jpeg: bytes) -> str:
         b64 = base64.b64encode(image_jpeg).decode()
@@ -119,6 +134,20 @@ class GoogleProvider(LLMProvider):
         )
         return (r.text or "").strip()
 
+    def stream(self, messages: list[Message], system: str) -> Iterator[str]:
+        from google.genai import types
+        contents = [
+            types.Content(role="user" if m["role"] == "user" else "model", parts=[types.Part(text=m["content"])])
+            for m in messages
+        ]
+        for chunk in self.client.models.generate_content_stream(  # type: ignore[union-attr]
+            model=self.model, contents=contents,
+            config=types.GenerateContentConfig(system_instruction=system, max_output_tokens=self.cfg.max_tokens,
+                                               temperature=self.cfg.temperature),
+        ):
+            if getattr(chunk, "text", None):
+                yield chunk.text
+
     def complete_with_image(self, prompt: str, system: str, image_jpeg: bytes) -> str:
         from google.genai import types
         r = self.client.models.generate_content(  # type: ignore[union-attr]
@@ -158,6 +187,13 @@ class AnthropicProvider(LLMProvider):
         )
         return "".join(block.text for block in r.content if getattr(block, "type", "") == "text").strip()
 
+    def stream(self, messages: list[Message], system: str) -> Iterator[str]:
+        with self.client.messages.stream(  # type: ignore[union-attr]
+            model=self.model, system=system, messages=messages,
+            max_tokens=self.cfg.max_tokens, temperature=self.cfg.temperature,
+        ) as s:
+            yield from s.text_stream
+
     def complete_with_image(self, prompt: str, system: str, image_jpeg: bytes) -> str:
         b64 = base64.b64encode(image_jpeg).decode()
         r = self.client.messages.create(  # type: ignore[union-attr]
@@ -189,6 +225,28 @@ class OllamaProvider(LLMProvider):
             r = httpx.post(url, json=payload, timeout=60)
             r.raise_for_status()
             return (r.json().get("message", {}).get("content") or "").strip()
+        except httpx.HTTPError as e:
+            raise RuntimeError(f"Ollama is not reachable at {self.cfg.api_url}: {e}") from e
+
+    def stream(self, messages: list[Message], system: str) -> Iterator[str]:
+        url = self.cfg.api_url.rstrip("/") + "/api/chat"
+        payload: dict[str, Any] = {
+            "model": self.model, "stream": True,
+            "messages": [{"role": "system", "content": system}, *messages],
+            "options": {"temperature": self.cfg.temperature, "num_predict": self.cfg.max_tokens},
+        }
+        try:
+            with httpx.stream("POST", url, json=payload, timeout=120) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    piece = (data.get("message") or {}).get("content")
+                    if piece:
+                        yield piece
+                    if data.get("done"):
+                        break
         except httpx.HTTPError as e:
             raise RuntimeError(f"Ollama is not reachable at {self.cfg.api_url}: {e}") from e
 
