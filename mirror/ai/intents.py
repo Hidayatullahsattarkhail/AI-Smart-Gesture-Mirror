@@ -31,6 +31,8 @@ WIDGET_WORDS = {
     "calendar": ["calendar", "events", "schedule", "کیلنڈر"],
     "notes": ["notes", "نوٹس"],
     "motivation": ["motivation", "quote", "quotes"],
+    "music": ["music widget", "now playing", "player"],
+    "alarms": ["alarms", "alarm widget", "timers", "الارمز"],
 }
 THEME_WORDS = ["aurora", "midnight", "ember", "mono", "dark", "light"]
 
@@ -56,6 +58,16 @@ def match_intent(text: str) -> Intent | None:
     if (has_word(t, "notes", "my notes", "نوٹس") and has_word(t, "show", "read", "what", "open", "دکھاؤ", "پڑھو", "سناؤ")) \
             or t in ("notes", "my notes", "میرے نوٹس"):
         return Intent("notes_read")
+
+    # alarms, timers, snooze
+    alarm_intent = _match_alarm_timer(t)
+    if alarm_intent:
+        return alarm_intent
+
+    # music
+    music_intent = _match_music(t)
+    if music_intent:
+        return music_intent
 
     # widget visibility / theme
     if has_word(t, "hide", "remove", "چھپاؤ", "ہٹاؤ"):
@@ -119,4 +131,84 @@ def match_intent(text: str) -> Intent | None:
                     "سلام", "السلام علیکم", "ہیلو", "آداب"):
             return Intent("greeting")
 
+    return None
+
+
+# ----------------------------------------------------------------------- music
+MUSIC_PLAY_UR = ("گانا چلاؤ", "گانے چلاؤ", "موسیقی چلاؤ", "میوزک چلاؤ", "گانا لگاؤ", "گانے لگاؤ", "گانا سناؤ", "گانے سناؤ",
+                 "میوزک لگاؤ", "موسیقی لگاؤ")
+MUSIC_FILLER = {"me", "some", "a", "an", "the", "music", "song", "songs", "track", "please", "for", "on", "from",
+                "my", "library", "spotify", "local", "files", "playlist", "کوئی", "کچھ", "ذرا", "گانا", "گانے", "موسیقی",
+                "میوزک", "چلاؤ", "لگاؤ", "سناؤ", "پر", "کا", "کی", "کے"}
+
+
+def _match_music(t: str) -> Intent | None:
+    if has_word(t, "what's playing", "what is playing", "what song", "which song", "what's this song",
+                "who sings this", "یہ کون سا گانا", "کون سا گانا چل رہا"):
+        return Intent("music_now")
+    if has_word(t, "pause", "pause music", "pause the music") or \
+            re.search(r"\b(stop|turn off|switch off)\b.*\b(music|song|playing|player)\b", t) or \
+            any(w in t for w in ("گانا بند", "موسیقی بند", "میوزک بند", "گانا روک", "روک دو")):
+        return Intent("music_pause")
+    if has_word(t, "resume", "unpause", "continue playing", "continue the music", "resume music",
+                "دوبارہ چلاؤ", "جاری رکھو"):
+        return Intent("music_resume")
+    if has_word(t, "next song", "next track", "skip", "skip this", "skip song", "skip track", "play the next",
+                "اگلا گانا", "اگلا", "نیکسٹ"):
+        return Intent("music_next")
+    if has_word(t, "previous song", "previous track", "last song", "go back a song", "play the previous",
+                "پچھلا گانا", "پچھلا"):
+        return Intent("music_prev")
+    if has_word(t, "volume", "louder", "quieter", "turn it up", "turn it down", "آواز"):
+        m = re.search(r"(\d{1,3})\s*(%|percent|فیصد)?", t)
+        if m and has_word(t, "volume", "آواز") and has_word(t, "to", "at", "set", "پر", "کرو", "percent", "%", "فیصد"):
+            return Intent("music_volume", {"level": m.group(1)})
+        if has_word(t, "mute", "خاموش"):
+            return Intent("music_volume", {"level": "0"})
+        if has_word(t, "up", "louder", "increase", "raise", "turn it up", "higher", "بڑھاؤ", "تیز", "اونچی", "زیادہ"):
+            return Intent("music_volume", {"delta": "15"})
+        if has_word(t, "down", "quieter", "lower", "decrease", "reduce", "turn it down", "کم", "ہلکی", "آہستہ"):
+            return Intent("music_volume", {"delta": "-15"})
+        if m:
+            return Intent("music_volume", {"level": m.group(1)})
+        return None
+    if has_word(t, "play") or any(w in t for w in MUSIC_PLAY_UR) or \
+            (has_word(t, "چلاؤ", "لگاؤ", "سناؤ") and has_word(t, "گانا", "گانے", "موسیقی", "میوزک")):
+        source = "spotify" if "spotify" in t else "local" if has_word(t, "local", "my files", "library") else None
+        rest = t.split("play", 1)[1] if "play" in t else t
+        words = [w for w in re.split(r"[\s,،]+", rest) if w and w not in MUSIC_FILLER]
+        query = " ".join(words).strip(" .۔")
+        slots = {"query": query}
+        if source:
+            slots["source"] = source
+        return Intent("music_play", slots)
+    return None
+
+
+# ------------------------------------------------------------- alarms / timers
+def _match_alarm_timer(t: str) -> Intent | None:
+    if has_word(t, "hide", "widget", "چھپاؤ"):
+        return None  # widget visibility is handled later
+    if has_word(t, "snooze", "five more minutes", "ten more minutes", "سنوز", "تھوڑی دیر بعد", "تھوڑی دیر اور"):
+        m = re.search(r"(\d{1,2})\s*(more\s+)?(minutes?|mins?|منٹ)", t)
+        return Intent("snooze", {"minutes": m.group(1)} if m else {})
+    if has_word(t, "timer", "timers", "ٹائمر", "countdown"):
+        if has_word(t, "cancel", "stop", "delete", "remove", "clear", "بند", "ختم", "ہٹاؤ", "منسوخ"):
+            return Intent("timer_cancel")
+        if has_word(t, "how long", "how much", "left", "remaining", "کتنا", "باقی"):
+            return Intent("timer_status")
+        return Intent("timer_set", {"text": t})
+    m = re.search(r"\bremind me in\b(.*)", t)
+    if m:
+        label = ""
+        if " to " in m.group(1):
+            label = m.group(1).split(" to ", 1)[1].strip()
+        return Intent("timer_set", {"text": t, "label": label})
+    if has_word(t, "alarm", "alarms", "wake me", "wake me up", "الارم", "جگانا", "جگا دینا", "جگا دو", "اٹھانا", "اٹھا دینا"):
+        if has_word(t, "cancel", "delete", "remove", "turn off", "disable", "switch off", "ختم", "ہٹاؤ", "بند", "منسوخ"):
+            return Intent("alarm_cancel")
+        if has_word(t, "what", "which", "list", "show", "my alarms", "do i have", "any", "when", "کون سے", "دکھاؤ",
+                    "بتاؤ", "کب") and not has_word(t, "set", "لگاؤ", "لگا دو"):
+            return Intent("alarm_list")
+        return Intent("alarm_set", {"text": t})
     return None

@@ -52,7 +52,10 @@
         "wake_word": "hey mirror",
         "stt_engine": "whisper_local",
         "whisper_model": "small",
-        "languages": ["en", "ur"],
+        "languages": [
+            "en",
+            "ur"
+        ],
         "tts_engine": "edge",
         "voices": {
             "en": "en-US-AriaNeural",
@@ -66,6 +69,23 @@
     },
     "fitness": {
         "enabled": true
+    },
+    "music": {
+        "enabled": true,
+        "backend": "auto",
+        "folder": "music",
+        "default_volume": 60,
+        "spotify": {
+            "client_id": "",
+            "client_secret": "",
+            "device_name": ""
+        }
+    },
+    "alarms": {
+        "enabled": true,
+        "ring_seconds": 120,
+        "snooze_minutes": 9,
+        "volume": 80
     },
     "ui": {
         "theme": "aurora",

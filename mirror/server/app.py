@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,7 +21,7 @@ log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
 
-WIDGETS = ["clock", "weather", "news", "calendar", "notes", "motivation"]
+WIDGETS = ["clock", "weather", "news", "calendar", "notes", "motivation", "music", "alarms"]
 DEFAULT_LAYOUT: dict[str, dict[str, Any]] = {
     "clock": {"x": 0.04, "y": 0.05, "w": 0.30, "h": 0.20, "visible": True},
     "motivation": {"x": 0.30, "y": 0.04, "w": 0.40, "h": 0.08, "visible": True},
@@ -29,6 +30,8 @@ DEFAULT_LAYOUT: dict[str, dict[str, Any]] = {
     "notes": {"x": 0.70, "y": 0.58, "w": 0.26, "h": 0.22, "visible": True},
     # bottom-centre stays free for the assistant overlay
     "news": {"x": 0.04, "y": 0.78, "w": 0.36, "h": 0.16, "visible": True},
+    "music": {"x": 0.04, "y": 0.30, "w": 0.30, "h": 0.17, "visible": True},
+    "alarms": {"x": 0.04, "y": 0.52, "w": 0.30, "h": 0.20, "visible": True},
 }
 
 
@@ -72,6 +75,41 @@ class SayIn(BaseModel):
 class PairClaimIn(BaseModel):
     code: str
     label: str | None = None
+
+
+class MusicPlayIn(BaseModel):
+    query: str | None = Field(default=None, max_length=200)
+    source: str | None = None
+
+
+class VolumeIn(BaseModel):
+    volume: int = Field(ge=0, le=100)
+
+
+class SpotifyCodeIn(BaseModel):
+    code: str = Field(min_length=4)
+
+
+class AlarmIn(BaseModel):
+    time: str
+    label: str | None = Field(default=None, max_length=80)
+    days: list[str] | None = None
+
+
+class AlarmPatch(BaseModel):
+    enabled: bool | None = None
+    time: str | None = None
+    label: str | None = None
+    days: list[str] | None = None
+
+
+class TimerIn(BaseModel):
+    seconds: int = Field(ge=1, le=24 * 3600)
+    label: str | None = Field(default=None, max_length=80)
+
+
+class SnoozeIn(BaseModel):
+    minutes: int | None = Field(default=None, ge=1, le=120)
 
 
 # ------------------------------------------------------------------ factory
@@ -230,6 +268,142 @@ def create_app(engine: Engine) -> FastAPI:
         store.delete_user(user_id)
         return {"ok": True}
 
+    # ------------------------------------------------------------ music
+    def _music():
+        if engine.music is None:
+            raise HTTPException(status_code=404, detail="Music is disabled")
+        return engine.music
+
+    def _play_result(result) -> dict[str, Any]:
+        return {"ok": result.ok, "reason": result.reason, "detail": result.detail,
+                "track": result.track.to_dict() if result.track else None, "state": engine.music.payload()}
+
+    @app.get("/api/music", dependencies=[auth])
+    async def music_state() -> dict[str, Any]:
+        return _music().payload()
+
+    @app.get("/api/music/library", dependencies=[auth])
+    async def music_library() -> list[dict[str, Any]]:
+        music = _music()
+        await asyncio.to_thread(music.library.scan)
+        music.publish()
+        return music.library_payload()
+
+    @app.post("/api/music/play", dependencies=[auth])
+    async def music_play(body: MusicPlayIn) -> dict[str, Any]:
+        return _play_result(await asyncio.to_thread(_music().play, body.query, body.source))
+
+    @app.post("/api/music/{action}", dependencies=[auth])
+    async def music_action(action: str) -> dict[str, Any]:
+        music = _music()
+        fn = {"pause": music.pause, "resume": music.resume, "next": music.next, "previous": music.previous,
+              "stop": music.stop_playback}.get(action)
+        if fn is None:
+            raise HTTPException(status_code=404, detail="Unknown music action")
+        return _play_result(await asyncio.to_thread(fn))
+
+    @app.put("/api/music/volume", dependencies=[auth])
+    async def music_volume(body: VolumeIn) -> dict[str, Any]:
+        return _play_result(await asyncio.to_thread(_music().set_volume, body.volume))
+
+    @app.get("/api/music/spotify/auth", dependencies=[auth])
+    async def spotify_auth() -> dict[str, Any]:
+        sp = _music().spotify
+        return {"configured": sp.configured, "connected": sp.connected, "url": sp.auth_url(),
+                "redirect_uri": sp.redirect_uri}
+
+    @app.get("/api/music/spotify/callback", include_in_schema=False)
+    async def spotify_callback(code: str | None = None, error: str | None = None):
+        sp = _music().spotify
+        if error or not code:
+            return HTMLResponse(f"<h2>Spotify sign-in failed: {error or 'no code'}</h2>", status_code=400)
+        try:
+            ok = await asyncio.to_thread(sp.complete_auth, code)
+        except Exception as e:
+            return HTMLResponse(f"<h2>Spotify sign-in failed</h2><p>{e}</p>", status_code=400)
+        engine.music.publish()
+        engine.bus.publish("ui.command", {"action": "toast", "text": "Spotify connected"})
+        return HTMLResponse("<h2 style='font-family:system-ui'>Spotify connected. You can close this tab.</h2>"
+                            if ok else "<h2>Could not connect Spotify</h2>", status_code=200 if ok else 400)
+
+    @app.post("/api/music/spotify/code", dependencies=[auth])
+    async def spotify_code(body: SpotifyCodeIn) -> dict[str, Any]:
+        sp = _music().spotify
+        try:
+            ok = await asyncio.to_thread(sp.complete_auth, body.code)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Spotify rejected the code: {e}") from e
+        engine.music.publish()
+        return {"connected": ok}
+
+    @app.delete("/api/music/spotify", dependencies=[auth])
+    async def spotify_disconnect() -> dict[str, Any]:
+        sp = _music().spotify
+        sp.cache_path.unlink(missing_ok=True)
+        sp._sp = None
+        engine.music.active = "local"
+        engine.music.publish()
+        return {"connected": False}
+
+    # ----------------------------------------------------------- alarms
+    def _alarms():
+        if engine.alarms is None:
+            raise HTTPException(status_code=404, detail="Alarms are disabled")
+        return engine.alarms
+
+    @app.get("/api/alarms", dependencies=[auth])
+    async def alarms_get() -> dict[str, Any]:
+        return _alarms().payload(engine.current_user_id)
+
+    @app.post("/api/alarms", dependencies=[auth], status_code=201)
+    async def alarms_add(body: AlarmIn) -> dict[str, Any]:
+        from mirror.services.calendar import parse_time
+        hm = parse_time(body.time)
+        if hm is None:
+            raise HTTPException(status_code=400, detail="time must look like 07:30 or 7:30 AM")
+        days = [d.lower()[:3] for d in body.days] if body.days else None
+        return _alarms().add_alarm(hm[0], hm[1], label=body.label, days=days, user_id=engine.current_user_id)
+
+    @app.patch("/api/alarms/{alarm_id}", dependencies=[auth])
+    async def alarms_patch(alarm_id: int, body: AlarmPatch) -> dict[str, Any]:
+        fields = {k: v for k, v in body.model_dump().items() if v is not None}
+        if "time" in fields:
+            from mirror.services.calendar import parse_time
+            hm = parse_time(fields["time"])
+            if hm is None:
+                raise HTTPException(status_code=400, detail="bad time")
+            fields["time"] = f"{hm[0]:02d}:{hm[1]:02d}"
+        if "days" in fields:
+            fields["days"] = [d.lower()[:3] for d in fields["days"]] or None
+        alarm = _alarms().update_alarm(alarm_id, **fields)
+        if alarm is None:
+            raise HTTPException(status_code=404, detail="No such alarm")
+        return alarm
+
+    @app.delete("/api/alarms/{alarm_id}", dependencies=[auth])
+    async def alarms_delete(alarm_id: int) -> dict[str, Any]:
+        _alarms().delete_alarm(alarm_id)
+        return {"ok": True}
+
+    @app.post("/api/alarms/dismiss", dependencies=[auth])
+    async def alarms_dismiss() -> dict[str, Any]:
+        return {"dismissed": _alarms().dismiss() is not None}
+
+    @app.post("/api/alarms/snooze", dependencies=[auth])
+    async def alarms_snooze(body: SnoozeIn | None = None) -> dict[str, Any]:
+        result = _alarms().snooze(body.minutes if body else None)
+        if not result:
+            raise HTTPException(status_code=409, detail="Nothing is ringing")
+        return {"until": result["until"].isoformat(), "minutes": result["minutes"]}
+
+    @app.post("/api/timers", dependencies=[auth], status_code=201)
+    async def timers_add(body: TimerIn) -> dict[str, Any]:
+        return _alarms().add_timer(body.seconds, body.label)
+
+    @app.delete("/api/timers/{timer_id}", dependencies=[auth])
+    async def timers_delete(timer_id: int) -> dict[str, Any]:
+        return {"ok": _alarms().cancel_timer(timer_id) is not None}
+
     # -------------------------------------------------------------- say
     @app.post("/api/say", dependencies=[auth])
     async def say(body: SayIn) -> dict[str, Any]:
@@ -267,6 +441,20 @@ def create_app(engine: Engine) -> FastAPI:
             hub.broadcast({"type": "layout", "user_id": client.user_id, "widgets": engine.layout(client.user_id)})
         elif action == "set_theme" and msg.get("theme"):
             engine.set_ui_settings(theme=str(msg["theme"]))
+        elif action.startswith("music_") and engine.music is not None:
+            music = engine.music
+            fn = {"music_play": lambda: music.play(msg.get("query"), msg.get("source")),
+                  "music_pause": music.pause, "music_resume": music.resume, "music_next": music.next,
+                  "music_prev": music.previous, "music_stop": music.stop_playback,
+                  "music_volume": lambda: music.set_volume(int(msg.get("volume", 50)))}.get(action)
+            if fn is not None:
+                await asyncio.to_thread(fn)
+        elif action == "alarm_dismiss" and engine.alarms is not None:
+            engine.alarms.dismiss()
+        elif action == "alarm_snooze" and engine.alarms is not None:
+            engine.alarms.snooze(int(msg["minutes"]) if msg.get("minutes") else None)
+        elif action == "timer_cancel" and engine.alarms is not None:
+            engine.alarms.cancel_timer(int(msg["id"]) if msg.get("id") else None)
         engine.bus.publish("ui.command", data)
 
     async def on_say(client: Client, msg: dict[str, Any]) -> None:

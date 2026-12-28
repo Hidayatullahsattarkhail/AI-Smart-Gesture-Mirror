@@ -92,6 +92,19 @@ MIGRATIONS: list[str] = [
         notes TEXT
     );
     """,
+    # v2: alarms
+    """
+    CREATE TABLE IF NOT EXISTS alarms (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL DEFAULT 0,
+        time TEXT NOT NULL,
+        label TEXT,
+        days TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_fired TEXT,
+        created_at TEXT NOT NULL
+    );
+    """,
 ]
 
 
@@ -360,3 +373,48 @@ class Store:
         return self._query(
             "SELECT * FROM workouts WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit)
         )
+
+    # ----------------------------------------------------------------- alarms
+    @staticmethod
+    def _alarm_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        row["days"] = json.loads(row["days"]) if row.get("days") else None
+        row["enabled"] = bool(row["enabled"])
+        return row
+
+    def list_alarms(self, user_id: int | None = None) -> list[dict[str, Any]]:
+        if user_id is None:
+            rows = self._query("SELECT * FROM alarms ORDER BY time")
+        else:
+            rows = self._query("SELECT * FROM alarms WHERE user_id = ? OR user_id = 0 ORDER BY time", (user_id,))
+        return [self._alarm_row(r) for r in rows]  # type: ignore[misc]
+
+    def get_alarm(self, alarm_id: int) -> dict[str, Any] | None:
+        return self._alarm_row(self._one("SELECT * FROM alarms WHERE id = ?", (alarm_id,)))
+
+    def add_alarm(self, time: str, *, label: str | None = None, days: list[str] | None = None,
+                  user_id: int = GUEST_USER_ID) -> dict[str, Any]:
+        cur = self._exec(
+            "INSERT INTO alarms(user_id, time, label, days, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)",
+            (user_id, time, label, json.dumps(days) if days else None, _now()),
+        )
+        return self.get_alarm(cur.lastrowid)  # type: ignore[return-value]
+
+    def update_alarm(self, alarm_id: int, **fields: Any) -> dict[str, Any] | None:
+        allowed = {"time", "label", "days", "enabled", "last_fired"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if "days" in updates:
+            updates["days"] = json.dumps(updates["days"]) if updates["days"] else None
+        if "enabled" in updates:
+            updates["enabled"] = int(bool(updates["enabled"]))
+        if updates:
+            sets = ", ".join(f"{k} = ?" for k in updates)
+            self._exec(f"UPDATE alarms SET {sets} WHERE id = ?", (*updates.values(), alarm_id))
+        return self.get_alarm(alarm_id)
+
+    def mark_alarm_fired(self, alarm_id: int, stamp: str) -> None:
+        self._exec("UPDATE alarms SET last_fired = ? WHERE id = ?", (stamp, alarm_id))
+
+    def delete_alarm(self, alarm_id: int) -> None:
+        self._exec("DELETE FROM alarms WHERE id = ?", (alarm_id,))

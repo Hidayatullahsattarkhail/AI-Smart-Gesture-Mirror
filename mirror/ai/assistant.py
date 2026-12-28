@@ -17,12 +17,13 @@ from typing import TYPE_CHECKING, Any
 
 from mirror.ai.intents import Intent, detect_language, match_intent
 from mirror.ai.providers import LLMProvider, make_provider
+from mirror.ai.timeparse import parse_clock_time, parse_days, parse_duration
 from mirror.core.bus import EventBus
 from mirror.core.config import Settings
 from mirror.core.store import GUEST_USER_ID, Store
 
 if TYPE_CHECKING:
-    from mirror.services import CalendarService, NewsService, NotesService, WeatherService
+    from mirror.services import AlarmService, CalendarService, MusicService, NewsService, NotesService, WeatherService
 
 log = logging.getLogger(__name__)
 
@@ -50,7 +51,8 @@ class Reply:
 class Assistant:
     def __init__(self, settings: Settings, bus: EventBus, store: Store, *,
                  weather: WeatherService | None = None, news: NewsService | None = None,
-                 calendar: CalendarService | None = None, notes: NotesService | None = None) -> None:
+                 calendar: CalendarService | None = None, notes: NotesService | None = None,
+                 music: MusicService | None = None, alarms: AlarmService | None = None) -> None:
         self.settings = settings
         self.bus = bus
         self.store = store
@@ -58,6 +60,8 @@ class Assistant:
         self.news = news
         self.calendar = calendar
         self.notes = notes
+        self.music = music
+        self.alarms = alarms
         self.provider: LLMProvider | None = make_provider(settings.ai)
         self.persona = settings.ai.persona_name
         self.current_user_id = GUEST_USER_ID
@@ -106,6 +110,11 @@ class Assistant:
     def _builtin(self, intent: Intent, text: str, lang: str, user_id: int) -> Reply:
         name = intent.name
         now = datetime.now()
+
+        if name.startswith("music_"):
+            return self._music(intent, lang)
+        if name in ("alarm_set", "alarm_list", "alarm_cancel", "timer_set", "timer_cancel", "timer_status", "snooze"):
+            return self._alarm(intent, text, lang, user_id)
 
         if name == "time":
             if lang == "ur":
@@ -204,6 +213,12 @@ class Assistant:
             return Reply(f"Hello{who}! How can I help you?", "Hello!", lang)
 
         if name == "stop":
+            if self.alarms and self.alarms.ringing:
+                self.alarms.dismiss()
+                return Reply("", "", lang, actions=[{"action": "stop_speaking"}])
+            if self.music and self.music.is_playing:
+                self.music.pause()
+                return Reply("", "⏸", lang, actions=[{"action": "stop_speaking"}])
             return Reply("", "", lang, actions=[{"action": "stop_speaking"}])
 
         return Reply(self._t(lang, "unknown"), "Unknown", lang, source="none")
@@ -278,6 +293,213 @@ class Assistant:
             parts.append("Things you remember about them: " + "; ".join(f["fact"] for f in facts) + ".")
         parts.append("If asked to do something you cannot do (open apps, control devices), say so briefly.")
         return " ".join(parts)
+
+    # ---------------------------------------------------------------- music
+    _MUSIC_FAIL = {
+        "en": {
+            "no_music": "I couldn't find any music. Put some songs in the music folder, or connect Spotify from your phone.",
+            "not_found": "I couldn't find {q}.",
+            "no_device": "Open Spotify on your phone or computer first, then ask me again.",
+            "premium": "Spotify playback needs a Premium account.",
+            "not_connected": "Connect Spotify from the companion app first, or add songs to the music folder.",
+            "error": "Spotify didn't respond. Please try again.",
+            "end_of_queue": "That was the last song.",
+            "start_of_queue": "This is the first song.",
+            "disabled": "Music is turned off in the settings.",
+            "nothing": "Nothing is playing right now.",
+        },
+        "ur": {
+            "no_music": "مجھے کوئی گانا نہیں ملا۔ music فولڈر میں گانے رکھیں یا فون سے Spotify جوڑیں۔",
+            "not_found": "مجھے {q} نہیں ملا۔",
+            "no_device": "پہلے اپنے فون یا کمپیوٹر پر Spotify کھولیں، پھر دوبارہ کہیں۔",
+            "premium": "Spotify چلانے کے لیے Premium اکاؤنٹ چاہیے۔",
+            "not_connected": "پہلے فون سے Spotify جوڑیں یا music فولڈر میں گانے رکھیں۔",
+            "error": "Spotify نے جواب نہیں دیا۔ دوبارہ کوشش کریں۔",
+            "end_of_queue": "یہ آخری گانا تھا۔",
+            "start_of_queue": "یہ پہلا گانا ہے۔",
+            "disabled": "سیٹنگز میں موسیقی بند ہے۔",
+            "nothing": "ابھی کچھ نہیں چل رہا۔",
+        },
+    }
+
+    def _music(self, intent: Intent, lang: str) -> Reply:
+        focus = [{"action": "focus_widget", "widget": "music"}]
+        msgs = self._MUSIC_FAIL.get(lang, self._MUSIC_FAIL["en"])
+        if not self.music:
+            return Reply(msgs["disabled"], "Music off", lang)
+        name = intent.name
+
+        def fail(result, q: str = "") -> Reply:
+            key = result.reason if result.reason in msgs else "error"
+            return Reply(msgs[key].format(q=q or "that"), "♪ ✕", lang, actions=focus)
+
+        def label(track) -> str:
+            if not track:
+                return ""
+            return f"{track.title} by {track.artist}" if track.artist else track.title
+
+        if name == "music_play":
+            query = intent.slots.get("query", "")
+            result = self.music.play(query or None, intent.slots.get("source"))
+            if not result.ok:
+                return fail(result, query)
+            what = label(result.track)
+            if lang == "ur":
+                spoken = f"{result.track.title} چل رہا ہے۔" if result.track and result.track.title else "موسیقی چل رہی ہے۔"
+            else:
+                spoken = f"Playing {what}." if what else (f"Playing {query}." if query else "Playing your music.")
+            display = f"▶ {result.track.label()}" if result.track else f"▶ {query or 'Music'}"
+            return Reply(spoken, display, lang, actions=focus)
+
+        if name == "music_pause":
+            result = self.music.pause()
+            return Reply("" if result.ok else msgs["error"], "⏸ Paused", lang, actions=focus)
+
+        if name == "music_resume":
+            result = self.music.resume()
+            if not result.ok:
+                return fail(result)
+            return Reply("", f"▶ {result.track.label()}" if result.track else "▶", lang, actions=focus)
+
+        if name in ("music_next", "music_prev"):
+            result = self.music.next() if name == "music_next" else self.music.previous()
+            if not result.ok:
+                return fail(result)
+            return Reply("", f"⏭ {result.track.label()}" if result.track else "⏭", lang, actions=focus)
+
+        if name == "music_volume":
+            if "level" in intent.slots:
+                result = self.music.set_volume(int(intent.slots["level"]))
+            else:
+                result = self.music.volume_delta(int(intent.slots.get("delta", "0")))
+            if not result.ok:
+                return fail(result)
+            vol = result.extra.get("volume", self.music.payload().get("volume"))
+            return Reply("", f"🔊 {vol}%", lang, actions=focus)
+
+        if name == "music_now":
+            track = self.music.now_playing()
+            if not track or (not self.music.is_playing and self.music.payload().get("state") == "stopped"):
+                return Reply(msgs["nothing"], "♪ —", lang, actions=focus)
+            what = label(track)
+            spoken = f"یہ {track.title} ہے۔" if lang == "ur" else f"This is {what}."
+            return Reply(spoken, f"♪ {track.label()}", lang, actions=focus)
+        return Reply(msgs["error"], "♪", lang)
+
+    # --------------------------------------------------------------- alarms
+    def _alarm(self, intent: Intent, text: str, lang: str, user_id: int) -> Reply:
+        focus = [{"action": "focus_widget", "widget": "alarms"}]
+        ur = lang == "ur"
+        if not self.alarms:
+            return Reply("الارم بند ہیں۔" if ur else "Alarms are turned off in the settings.", "Alarms off", lang)
+        name = intent.name
+
+        def fmt_time(h: int, m: int) -> str:
+            if ur:
+                return f"{(h % 12) or 12}:{m:02d} " + ("صبح" if h < 12 else "شام" if h < 20 else "رات")
+            return datetime(2000, 1, 1, h, m).strftime("%I:%M %p").lstrip("0")
+
+        if name == "alarm_set":
+            parsed = parse_clock_time(intent.slots.get("text", text))
+            if not parsed:
+                return Reply("کس وقت کا الارم لگاؤں؟" if ur else "What time should I set the alarm for?",
+                             "Alarm: time?", lang, actions=focus)
+            hour, minute = parsed
+            days = parse_days(text)
+            alarm = self.alarms.add_alarm(hour, minute, days=days, user_id=user_id)
+            when = fmt_time(hour, minute)
+            repeat = self.alarms.describe_days(days, lang)
+            if ur:
+                spoken = f"الارم {when} کے لیے لگا دیا، {repeat}۔"
+            else:
+                spoken = f"Alarm set for {when}, {repeat}."
+            return Reply(spoken, f"⏰ {alarm['time']} · {repeat}", lang, actions=focus)
+
+        if name == "alarm_list":
+            alarms = [a for a in self.alarms.list_alarms(user_id) if a["enabled"]]
+            if not alarms:
+                return Reply("آپ کا کوئی الارم نہیں ہے۔" if ur else "You don't have any alarms set.", "No alarms", lang,
+                             actions=focus)
+            parts = []
+            for a in alarms:
+                h, m = (int(x) for x in a["time"].split(":"))
+                parts.append(f"{fmt_time(h, m)} {self.alarms.describe_days(a.get('days'), lang)}")
+            joined = "، ".join(parts) if ur else ", ".join(parts)
+            spoken = f"آپ کے {len(alarms)} الارم ہیں: {joined}۔" if ur else \
+                f"You have {len(alarms)} alarm{'s' if len(alarms) != 1 else ''}: {joined}."
+            return Reply(spoken, " · ".join(a["time"] for a in alarms), lang, actions=focus)
+
+        if name == "alarm_cancel":
+            if self.alarms.ringing:
+                self.alarms.dismiss()
+                return Reply("", "⏰ off", lang, actions=focus)
+            removed = self.alarms.cancel_latest_alarm(user_id)
+            if not removed:
+                return Reply("کوئی الارم نہیں ہے۔" if ur else "There's no alarm to cancel.", "No alarms", lang, actions=focus)
+            h, m = (int(x) for x in removed["time"].split(":"))
+            spoken = f"{fmt_time(h, m)} کا الارم ختم کر دیا۔" if ur else f"Cancelled your {fmt_time(h, m)} alarm."
+            return Reply(spoken, f"⏰ {removed['time']} ✕", lang, actions=focus)
+
+        if name == "timer_set":
+            seconds = parse_duration(intent.slots.get("text", text))
+            if not seconds:
+                return Reply("کتنی دیر کا ٹائمر لگاؤں؟" if ur else "How long should the timer be?", "Timer: how long?",
+                             lang, actions=focus)
+            label = intent.slots.get("label", "")
+            self.alarms.add_timer(seconds, label or None)
+            human = self._human_duration(seconds, lang)
+            spoken = f"{human} کا ٹائمر لگا دیا۔" if ur else f"Timer set for {human}."
+            if label:
+                spoken = (f"{human} بعد یاد دلاؤں گا: {label}۔" if ur else f"I'll remind you to {label} in {human}.")
+            return Reply(spoken, f"⏳ {human}" + (f" · {label}" if label else ""), lang, actions=focus)
+
+        if name == "timer_cancel":
+            if self.alarms.ringing and self.alarms.ringing["kind"] == "timer":
+                self.alarms.dismiss()
+                return Reply("", "⏳ off", lang, actions=focus)
+            timer = self.alarms.cancel_timer()
+            if not timer:
+                return Reply("کوئی ٹائمر نہیں چل رہا۔" if ur else "No timer is running.", "No timer", lang, actions=focus)
+            return Reply("ٹائمر ختم کر دیا۔" if ur else "Timer cancelled.", "⏳ ✕", lang, actions=focus)
+
+        if name == "timer_status":
+            timers = self.alarms.timer_payloads()
+            if not timers:
+                return Reply("کوئی ٹائمر نہیں چل رہا۔" if ur else "No timer is running.", "No timer", lang, actions=focus)
+            human = self._human_duration(timers[0]["remaining"], lang)
+            return Reply(f"{human} باقی ہیں۔" if ur else f"{human} left.", f"⏳ {human}", lang, actions=focus)
+
+        if name == "snooze":
+            minutes = int(intent.slots["minutes"]) if intent.slots.get("minutes") else None
+            result = self.alarms.snooze(minutes)
+            if not result:
+                return Reply("ابھی کچھ نہیں بج رہا۔" if ur else "Nothing is ringing right now.", "—", lang)
+            mins = result["minutes"]
+            return Reply(f"ٹھیک ہے، {mins} منٹ بعد۔" if ur else f"Okay, {mins} more minutes.", f"😴 {mins} min", lang,
+                         actions=focus)
+        return Reply(self._t(lang, "unknown"), "?", lang)
+
+    @staticmethod
+    def _human_duration(seconds: int, lang: str) -> str:
+        seconds = int(seconds)
+        h, rem = divmod(seconds, 3600)
+        m, s = divmod(rem, 60)
+        parts = []
+        if lang == "ur":
+            if h:
+                parts.append(f"{h} گھنٹے")
+            if m:
+                parts.append(f"{m} منٹ")
+            if s and not h:
+                parts.append(f"{s} سیکنڈ")
+            return " ".join(parts) or "0 سیکنڈ"
+        if h:
+            parts.append(f"{h} hour{'s' if h != 1 else ''}")
+        if m:
+            parts.append(f"{m} minute{'s' if m != 1 else ''}")
+        if s and not h:
+            parts.append(f"{s} second{'s' if s != 1 else ''}")
+        return " and ".join(parts) if len(parts) <= 2 else ", ".join(parts)
 
     # ------------------------------------------------------------ strings
     _STRINGS = {

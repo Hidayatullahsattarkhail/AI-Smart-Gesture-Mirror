@@ -13,6 +13,8 @@ A smart mirror that **recognizes you**, **talks back in English and Urdu**, is c
 | **Widgets** | Clock, weather, news, upcoming events, notes, a motivation line. Glass cards on a near-black background, four themes, scales from 720p to 4K. |
 | **Gestures** | Point with your index finger to move a cursor. Pinch to grab a widget, move, release to drop. Pinch-release without moving is a click. Fast open-hand swipes cycle the news. Pinch detection is normalised by hand size, so it works near or far from the camera. |
 | **Voice** | Say **"Hey Mirror"** then ask in English or Urdu: time, date, weather, news, calendar, "add note buy milk", "show my notes", "hide the news", "ember theme", or anything else (sent to the AI). Replies are spoken with neural voices (Urdu: `ur-PK-UzmaNeural`) and shown on the mirror. After a reply the mirror keeps listening for a follow-up for 8 s, no wake word needed. |
+| **Music** | "Hey Mirror, play some music" / "play Arijit Singh" / "گانا چلاؤ". Plays your own files from the `music/` folder, or your Spotify (Premium) on any Spotify Connect device. Pause, next, previous, volume, "what's playing", all by voice; the volume ducks while the mirror talks. Now-playing card on the mirror, full controls on the phone. |
+| **Alarms & timers** | "Set an alarm for 7", "wake me up at 6:30 every day", "صبح ساڑھے سات بجے الارم لگاؤ", "set a timer for 10 minutes", "remind me in 20 minutes to check the oven". The mirror rings, speaks the reminder in your language, shows a full-screen card; say "stop" or "snooze", pinch the button, or dismiss from your phone. |
 | **AI** | OpenAI, Google Gemini, Anthropic Claude or a local Ollama model. The assistant knows the time, the weather, your events and notes, and answers in the language you spoke. |
 | **Phone companion** | Scan the QR code on the mirror. Add notes and events, show/hide widgets, reset the layout, pick a theme, set the reply language, type a command. Installable as a web app on iPhone and Android. |
 | **Engine** | One Python process: camera thread (MediaPipe Tasks), voice thread (VOSK wake word, Whisper speech-to-text, edge-tts), FastAPI server with a WebSocket hub, SQLite memory. Everything degrades gracefully: no camera, no mic, or no API key just switches that feature off. |
@@ -78,6 +80,26 @@ Hey Mirror                             →  Yes?   (then just speak)
 ```
 
 Anything it does not recognise locally goes to the configured AI provider with the current context (time, weather, events, notes, who you are).
+
+## Music
+
+- **Your files:** drop songs into the `music/` folder (sub-folders become collections: "play bollywood"). Tags are read with mutagen; `Artist - Title.mp3` file names work too.
+- **Spotify:** create an app at [developer.spotify.com](https://developer.spotify.com/dashboard), add the redirect URI shown in the companion's Music tab (`http://127.0.0.1:8765/api/music/spotify/callback`), put `client_id` and `client_secret` under `music.spotify` in `config.json` (or env `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`), then press **Connect Spotify** in the companion. Playback happens on whichever Spotify app is active (phone, PC, speaker), or the device named in `music.spotify.device_name`. Spotify's API needs a Premium account.
+- `music.backend`: `auto` (Spotify when connected and the local folder is empty, else local), `local`, or `spotify`. Say "play … on Spotify" or "play … from my library" to force one.
+
+## Alarms and timers
+
+```
+set an alarm for 7                  → next 7 o'clock (7 AM if you ask at night)
+wake me up at 6:30 am on weekdays   → repeating
+set an alarm for 9 pm every day
+what alarms do I have / cancel the alarm
+set a timer for 10 minutes          → "Timer set for 10 minutes."
+remind me in 20 minutes to check the oven
+stop  ·  snooze  ·  five more minutes
+```
+
+Alarms persist across restarts; timers do not. The ring stops by itself after `alarms.ring_seconds` (default 120).
 
 ## Phone companion
 

@@ -146,6 +146,13 @@ Every phase ends with a mirror that runs end-to-end and can be demoed.
 
 **Accept when:** fresh clone → `run.sh` → browser opens full-screen mirror; hand moves cursor and drags widgets; "Hey Mirror, what's the weather" answers out loud in English; "Hey Mirror, موسم کیسا ہے" answers in Urdu; phone scans QR and adds a note that appears on the mirror.
 
+### Phase 1.5 — Music, alarms and timers ✅ done
+- [x] `MusicService`: local library (streamed decode, tags via mutagen, fuzzy search by title/artist/album/folder, shuffle, pause/next/previous/volume, auto-duck while listening/speaking) and Spotify backend (OAuth through the mirror's server, playback on the active Spotify Connect device, search for track/artist/album/playlist)
+- [x] `AlarmService`: alarms in SQLite (once / every day / weekdays / weekends / chosen days), in-memory timers, 1 s scheduler, synthesized ring tone, spoken announcement through the voice pipeline, snooze, auto-dismiss after `ring_seconds`
+- [x] Natural time parsing in English and Urdu ("7", "6:30 am", "half past seven", "quarter to eight", "ساڑھے سات صبح", "پونے نو"), durations ("an hour and a half", "ڈیڑھ گھنٹے"), repeat days
+- [x] Intents: play/pause/resume/next/previous/volume/what's playing; set/list/cancel alarm; set/cancel timer; snooze; "stop" dismisses a ringing alarm or pauses music
+- [x] REST + WS commands, kiosk now-playing + alarms widgets, ringing overlay, companion Music and Alarms tabs
+
 ### Phase 2 — The mirror recognizes you
 - Face detection → presence (screen wakes when someone arrives, dims when empty)
 - Face enrolment from the companion (take 5 photos through the mirror camera)

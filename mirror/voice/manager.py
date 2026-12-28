@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import queue
 import threading
 import time
 from collections import deque
@@ -57,6 +58,7 @@ class VoiceManager:
         self._running = False
         self.state = "idle"
         self.last_lang = "en"
+        self._announcements: queue.Queue[tuple[str, str]] = queue.Queue()
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -76,6 +78,11 @@ class VoiceManager:
 
     def stop_speaking(self) -> None:
         self.speaker.stop()
+
+    def announce(self, text: str, lang: str = "en") -> None:
+        """Queue a system message (alarm, reminder) to be spoken between listening cycles."""
+        if text:
+            self._announcements.put((text, lang))
 
     # -------------------------------------------------------------- helpers
     def _set_state(self, state: str, lang: str | None = None) -> None:
@@ -119,6 +126,13 @@ class VoiceManager:
 
         assert self.mic and self.wake
         while self._running:
+            try:
+                text, lang = self._announcements.get_nowait()
+                self._speak(text, lang)
+                self.wake.reset()
+                continue
+            except queue.Empty:
+                pass
             frame = self.mic.read(timeout=0.5)
             if frame is None:
                 continue

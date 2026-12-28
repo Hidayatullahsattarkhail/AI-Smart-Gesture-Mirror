@@ -63,3 +63,7 @@ models/
 *.db-wal
 *.db-shm
 .env
+
+# Local music library (keep the README, ignore the songs)
+music/*
+!music/README.md

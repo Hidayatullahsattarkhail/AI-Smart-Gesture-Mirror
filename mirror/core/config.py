@@ -137,13 +137,36 @@ class FitnessConfig(BaseModel):
     pose_model: str = "pose_landmarker_lite.task"
 
 
+class SpotifyConfig(BaseModel):
+    client_id: str = ""
+    client_secret: str = ""
+    # Spotify Connect device to play on (e.g. the phone or a speaker); empty = the active device.
+    device_name: str = ""
+
+
+class MusicConfig(BaseModel):
+    enabled: bool = True
+    backend: Literal["auto", "local", "spotify"] = "auto"
+    folder: str = "music"
+    default_volume: int = 60
+    duck_volume: int = 15  # while the mirror is listening or speaking
+    spotify: SpotifyConfig = Field(default_factory=SpotifyConfig)
+
+
+class AlarmsConfig(BaseModel):
+    enabled: bool = True
+    ring_seconds: int = 120
+    snooze_minutes: int = 9
+    volume: int = 80
+
+
 class UIConfig(BaseModel):
     theme: str = "aurora"
     show_motivation: bool = True
     clock_24h: bool = True
     scale: float = 1.0
     widgets: list[str] = Field(
-        default_factory=lambda: ["clock", "weather", "news", "calendar", "notes", "motivation"]
+        default_factory=lambda: ["clock", "weather", "news", "calendar", "notes", "motivation", "music", "alarms"]
     )
 
 
@@ -159,6 +182,8 @@ class Settings(BaseModel):
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     faces: FacesConfig = Field(default_factory=FacesConfig)
     fitness: FitnessConfig = Field(default_factory=FitnessConfig)
+    music: MusicConfig = Field(default_factory=MusicConfig)
+    alarms: AlarmsConfig = Field(default_factory=AlarmsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
 
     # Where the settings were loaded from (not part of the schema).
@@ -191,6 +216,8 @@ class Settings(BaseModel):
                 "voice": self.voice.enabled,
                 "faces": self.faces.enabled and self.camera.enabled,
                 "fitness": self.fitness.enabled and self.camera.enabled,
+                "music": self.music.enabled,
+                "alarms": self.alarms.enabled,
                 "ai": self.ai.provider != "none" and (
                     self.ai.provider == "ollama" or not is_placeholder(self.ai.api_key)
                 ),
@@ -242,6 +269,14 @@ def _apply_env_overrides(settings: Settings) -> None:
                 break
 
 
+def _apply_spotify_env(settings: Settings) -> None:
+    sp = settings.music.spotify
+    if is_placeholder(sp.client_id) and os.environ.get("SPOTIFY_CLIENT_ID"):
+        sp.client_id = os.environ["SPOTIFY_CLIENT_ID"]
+    if is_placeholder(sp.client_secret) and os.environ.get("SPOTIFY_CLIENT_SECRET"):
+        sp.client_secret = os.environ["SPOTIFY_CLIENT_SECRET"]
+
+
 def load_settings(path: str | os.PathLike | None = None) -> Settings:
     """Load settings from ``path`` or the default locations.
 
@@ -265,6 +300,7 @@ def load_settings(path: str | os.PathLike | None = None) -> Settings:
     settings = Settings.model_validate(_migrate_legacy(raw))
     settings.source_path = source
     _apply_env_overrides(settings)
+    _apply_spotify_env(settings)
 
     if source is None:
         log.warning("No config file found; using built-in defaults.")
