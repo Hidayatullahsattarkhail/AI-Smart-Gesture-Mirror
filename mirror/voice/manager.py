@@ -13,17 +13,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import queue
+import re
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 from mirror.ai.assistant import Assistant, Reply
 from mirror.core.bus import EventBus
 from mirror.core.config import Settings
-from mirror.voice.audio import FRAME_MS, Microphone, Speaker
+from mirror.voice.audio import FRAME_MS, Microphone, Speaker, rms
 from mirror.voice.stt import Transcriber, make_transcriber
 from mirror.voice.tts import Synthesizer, make_synthesizers
 from mirror.voice.vad import VoiceActivity
@@ -32,6 +34,50 @@ from mirror.voice.wake import WakeWordDetector, ensure_vosk_model
 log = logging.getLogger(__name__)
 
 PROMPTS = {"en": "Yes?", "ur": "جی؟"}
+SENTENCE_SPLIT = re.compile(r"(?<=[.!?۔؟])\s+")
+
+
+def split_sentences(text: str, min_chars: int = 25) -> list[str]:
+    """Split a reply into speakable chunks; very short fragments are merged with their neighbour."""
+    parts = [p.strip() for p in SENTENCE_SPLIT.split(text.strip()) if p.strip()]
+    merged: list[str] = []
+    for part in parts:
+        if merged and (len(merged[-1]) < min_chars or len(part) < min_chars):
+            merged[-1] = f"{merged[-1]} {part}"
+        else:
+            merged.append(part)
+    return merged or ([text.strip()] if text.strip() else [])
+
+
+class BargeInDetector:
+    """Decides whether the microphone hears the user talking over the mirror's own voice.
+
+    The first frames of playback measure how loud the speaker echo is in the
+    microphone; speech must then be clearly louder than that echo for a
+    sustained stretch.
+    """
+
+    def __init__(self, warmup_frames: int = 16, min_frames: int = 10, factor: float = 3.0, floor: float = 1200.0) -> None:
+        self.warmup_frames = warmup_frames
+        self.min_frames = min_frames
+        self.factor = factor
+        self.floor = floor
+        self._levels: list[float] = []
+        self._loud = 0
+        self.baseline: float | None = None
+
+    def feed(self, level: float) -> bool:
+        if self.baseline is None:
+            self._levels.append(level)
+            if len(self._levels) >= self.warmup_frames:
+                self._levels.sort()
+                self.baseline = self._levels[len(self._levels) // 2]
+            return False
+        if level > max(self.baseline * self.factor, self.floor):
+            self._loud += 1
+        else:
+            self._loud = max(0, self._loud - 2)
+        return self._loud >= self.min_frames
 
 
 class VoiceManager:
@@ -59,6 +105,8 @@ class VoiceManager:
         self.state = "idle"
         self.last_lang = "en"
         self._announcements: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._barged = False
+        self._tts_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts")
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -129,6 +177,11 @@ class VoiceManager:
             try:
                 text, lang = self._announcements.get_nowait()
                 self._speak(text, lang)
+                if self._barged:
+                    self._barged = False
+                    self._conversation(initial=False)
+                    self.mic.drain()
+                    self._set_state("idle")
                 self.wake.reset()
                 continue
             except queue.Empty:
@@ -174,6 +227,9 @@ class VoiceManager:
                 return
             if reply.text:
                 self._speak(reply.text, reply.lang or transcript.lang)
+                if self._barged:
+                    self._barged = False
+                    continue  # the user talked over us: listen right away
             if reply.actions and any(a.get("action") == "stop_speaking" for a in reply.actions):
                 return
             # keep the conversation open for a follow-up without the wake word
@@ -241,23 +297,58 @@ class VoiceManager:
             log.exception("Assistant call failed")
             return None
 
+    def _synthesize(self, text: str, lang: str):
+        """Encoded audio from the first engine that manages, or None (direct engines handled by caller)."""
+        for engine in self.tts:
+            audio = engine.synthesize(text, lang)
+            if audio:
+                return audio
+        return None
+
     def _speak(self, text: str, lang: str) -> None:
         if not text or not self.tts:
             return
         self._set_state("speaking", lang)
+        self._barged = False
+        monitor_stop = threading.Event()
+        if self.cfg.barge_in and self.mic:
+            threading.Thread(target=self._barge_monitor, args=(monitor_stop,), name="barge-in", daemon=True).start()
         try:
-            for engine in self.tts:
-                audio = engine.synthesize(text, lang)
-                if audio:
-                    if self.speaker.play_bytes(audio):
-                        return
-                    continue
-                if engine.speak_direct(text, lang):
+            chunks = split_sentences(text) if self.cfg.sentence_streaming else [text]
+            pending = self._tts_pool.submit(self._synthesize, chunks[0], lang)
+            for i, _chunk in enumerate(chunks):
+                audio = pending.result()
+                if i + 1 < len(chunks):
+                    pending = self._tts_pool.submit(self._synthesize, chunks[i + 1], lang)
+                if audio is None:
+                    # no encoding engine: fall back to a direct speaker (pyttsx3) for the whole text
+                    for engine in self.tts:
+                        if engine.speak_direct(text, lang):
+                            return
+                    log.warning("Could not speak: %s", text[:60])
                     return
-            log.warning("Could not speak: %s", text[:60])
+                if not self.speaker.play_bytes(audio):
+                    log.warning("Playback failed")
+                    return
+                if self._barged:
+                    log.info("Barge-in: user interrupted")
+                    return
         finally:
+            monitor_stop.set()
             if self.mic:
                 self.mic.drain()  # never transcribe our own voice
             if self.wake:
                 self.wake.reset()
             self._set_state("idle", lang)
+
+    def _barge_monitor(self, stop: threading.Event) -> None:
+        assert self.mic
+        detector = BargeInDetector()
+        while not stop.is_set():
+            frame = self.mic.read(timeout=0.2)
+            if frame is None:
+                continue
+            if detector.feed(rms(frame)):
+                self._barged = True
+                self.speaker.stop()
+                return

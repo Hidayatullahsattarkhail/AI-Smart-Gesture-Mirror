@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from mirror.ai.intents import Intent, detect_language, match_intent
+from mirror.ai.memory import MemoryExtractor
 from mirror.ai.providers import LLMProvider, make_provider
 from mirror.ai.timeparse import parse_clock_time, parse_days, parse_duration
 from mirror.core.bus import EventBus
@@ -66,9 +67,11 @@ class Assistant:
         # Set by the engine when a camera is running: returns the latest frame as JPEG bytes (or None).
         self.frame_provider: Callable[[], bytes | None] | None = None
         self.provider: LLMProvider | None = make_provider(settings.ai)
+        self.memory = MemoryExtractor(self.provider, store)
         self.persona = settings.ai.persona_name
         self.current_user_id = GUEST_USER_ID
         self.current_user_name: str | None = None
+        self._background: set[asyncio.Task[Any]] = set()
 
     @property
     def llm_available(self) -> bool:
@@ -109,6 +112,11 @@ class Assistant:
         self.bus.publish("assistant.reply", {"user_text": text, "text": reply.text, "display": reply.display,
                                              "lang": reply.lang, "source": reply.source})
         self.bus.publish("voice.state", {"state": "idle", "lang": reply.lang}, retain=True)
+
+        if self.memory.should_consider(user_id, text, reply.source):
+            task = asyncio.create_task(self.memory.extract(user_id, text, reply.text))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
         return reply
 
     # -------------------------------------------------------------- builtin

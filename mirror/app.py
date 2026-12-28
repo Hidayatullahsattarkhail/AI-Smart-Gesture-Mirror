@@ -198,6 +198,19 @@ class Engine:
         lang = (user.get("prefs") or {}).get("lang") or (
             self.settings.app.language if self.settings.app.language != "auto" else "en")
         from mirror.vision.faces import time_of_day_greeting
+
+        today = time.strftime("%Y-%m-%d")
+        cfg = self.settings.briefing
+        hour = time.localtime().tm_hour
+        if cfg.enabled and self.store.get_setting(f"briefed:{user_id}") != today and cfg.from_hour <= hour < cfg.to_hour:
+            from mirror.ai.briefing import build_briefing
+            self.store.set_setting(f"briefed:{user_id}", today)
+            text = build_briefing(
+                name, lang, weather=self.weather.current(), events=self.calendar.upcoming(user_id, limit=5),
+                notes=self.notes.summary(user_id), headlines=self.news.headlines(1), include_news=cfg.include_news,
+            )
+            self.announce(text, lang)
+            return
         self.announce(time_of_day_greeting(name, lang), lang)
 
     # ------------------------------------------------------------ lifecycle

@@ -118,6 +118,10 @@ class VoiceConfig(BaseModel):
         default_factory=lambda: {"en": "en-US-AriaNeural", "ur": "ur-PK-UzmaNeural"}
     )
     follow_up_seconds: float = 8.0
+    # Interrupt the mirror by talking over it.
+    barge_in: bool = True
+    # Speak long replies sentence by sentence (first words sooner).
+    sentence_streaming: bool = True
     input_device: int | None = None
     output_device: int | None = None
     max_utterance_seconds: float = 12.0
@@ -130,6 +134,14 @@ class FacesConfig(BaseModel):
     greet: bool = True
     confirm_frames: int = 3
     presence_timeout_s: float = 20.0
+
+
+class BriefingConfig(BaseModel):
+    enabled: bool = True
+    include_news: bool = True
+    # Only brief when first seen between these hours (24 h); outside them a plain greeting is used.
+    from_hour: int = 5
+    to_hour: int = 12
 
 
 class FitnessConfig(BaseModel):
@@ -181,6 +193,7 @@ class Settings(BaseModel):
     gestures: GesturesConfig = Field(default_factory=GesturesConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     faces: FacesConfig = Field(default_factory=FacesConfig)
+    briefing: BriefingConfig = Field(default_factory=BriefingConfig)
     fitness: FitnessConfig = Field(default_factory=FitnessConfig)
     music: MusicConfig = Field(default_factory=MusicConfig)
     alarms: AlarmsConfig = Field(default_factory=AlarmsConfig)
