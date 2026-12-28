@@ -83,8 +83,15 @@ and the phased plan with acceptance criteria.
 | `voice.transcript` | `{text, lang, final: bool}` | STT |
 | `assistant.reply` | `{text, lang, user_text}` | conversation |
 | `data.weather` / `data.news` / `data.calendar` / `data.notes` | service payloads (retained) | services |
+| `vision.enrolment` | `{active, user_id, collected, needed, done, error}` | faces |
+| `assistant.partial` | `{text}` while a streamed answer is still being generated | assistant |
+| `data.music` / `data.alarms` | now-playing state · alarms, timers, ringing (retained) | music / alarms |
+| `alarm.ring` / `alarm.dismissed` / `alarm.snoozed` | `{kind, id, label, ...}` | alarms |
+| `fitness.state` | `{active, exercise, reps, hold_seconds, target, stage, feedback, posture, exercises}` (retained) | coach |
+| `fitness.posture_alert` | `{score, tips, ...}` | coach |
 | `ui.command` | `{action, ...}` e.g. focus widget, set theme, show overlay | AI tools / companion |
-| `system.status` | `{camera, mic, ai, uptime}` (retained) | engine |
+| `system.status` | `{camera, mic, ai, music, alarms, fitness, spotify, uptime}` (retained) | engine |
+| `system.vision` | `{fps, hands, faces, present}` (retained) | vision |
 
 ### 2.3 WebSocket protocol (`/ws`)
 
