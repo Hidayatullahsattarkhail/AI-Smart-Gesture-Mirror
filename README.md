@@ -1,258 +1,157 @@
-# Smart Mirror - Gesture & Voice Controlled Display
+# Smart Mirror 2.0
 
-A smart mirror application with gesture and voice control, featuring draggable widgets, virtual cursor, and minimalist design.
+A smart mirror that **recognizes you**, **talks back in English and Urdu**, is controlled by **hand gestures** or **your phone**, and will coach your workouts. Built as a product, not a demo: a Python engine, a kiosk web UI, a phone companion app and a one-command install.
 
-## Features
+> Status: **Phase 1 (re-platform) is complete.** Face recognition, streaming conversation with memory, and the fitness coach are the next phases. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
-### ✅ Core Functionality
-- **Widgets**: Clock, Weather, Calendar, News, Notes
-- **Gesture Control**: Index finger cursor tracking within widget window
-- **Drag & Drop**: Pinch to drag widgets, release to drop
-- **Virtual Cursor**: Visual cursor overlay (not system cursor)
-- **Voice Commands**: Offline "Hey Mirror" wake word (VOSK) with spoken replies
-- **AI Assistant**: Free-form questions answered by OpenAI, Google Gemini or a local Ollama model
-- **Minimalist Design**: Clean, modern UI with dark theme
+![Kiosk UI](docs/images/kiosk.png)
 
-### 🎯 Gesture Controls
-- **Index Finger**: Move cursor within widget area
-- **Pinch (Thumb + Index)**: Start dragging widget
-- **Unpinch**: Release widget
-- **Cursor Boundary**: Only tracks gestures within widget window
+## What it does today
 
-### 🎤 Voice Commands
-- **Wake Word**: "Hey Mirror" (fully offline, powered by VOSK; the model downloads automatically on first run)
-- **Commands** (say them after the wake word, or say "Hey Mirror" alone and wait for the prompt):
-  - "what time is it" / "show clock"
-  - "what's the date" / "what day is it"
-  - "what's the weather" / "temperature"
-  - "show news" / "headlines"
-  - "what's on my calendar" / "my schedule"
-  - "add note buy milk" / "write note ..."
-  - "show my notes" / "read my notes"
-  - "open YouTube" / "open Google"
-  - "lights on" / "lights off" (mock smart-home action)
-  - "help"
-  - Anything else is sent to the AI assistant (if configured)
+| | |
+|---|---|
+| **Widgets** | Clock, weather, news, upcoming events, notes, a motivation line. Glass cards on a near-black background, four themes, scales from 720p to 4K. |
+| **Gestures** | Point with your index finger to move a cursor. Pinch to grab a widget, move, release to drop. Pinch-release without moving is a click. Fast open-hand swipes cycle the news. Pinch detection is normalised by hand size, so it works near or far from the camera. |
+| **Voice** | Say **"Hey Mirror"** then ask in English or Urdu: time, date, weather, news, calendar, "add note buy milk", "show my notes", "hide the news", "ember theme", or anything else (sent to the AI). Replies are spoken with neural voices (Urdu: `ur-PK-UzmaNeural`) and shown on the mirror. After a reply the mirror keeps listening for a follow-up for 8 s, no wake word needed. |
+| **AI** | OpenAI, Google Gemini, Anthropic Claude or a local Ollama model. The assistant knows the time, the weather, your events and notes, and answers in the language you spoke. |
+| **Phone companion** | Scan the QR code on the mirror. Add notes and events, show/hide widgets, reset the layout, pick a theme, set the reply language, type a command. Installable as a web app on iPhone and Android. |
+| **Engine** | One Python process: camera thread (MediaPipe Tasks), voice thread (VOSK wake word, Whisper speech-to-text, edge-tts), FastAPI server with a WebSocket hub, SQLite memory. Everything degrades gracefully: no camera, no mic, or no API key just switches that feature off. |
 
-## Prerequisites
+## Quick start (PC)
 
-- **Python**: 3.9+
-- **OS**: Windows 10/11, Linux (Raspberry Pi OS recommended), macOS
-- **Hardware**: 
-  - Webcam or OAK-D camera
-  - Microphone (for voice commands)
-  - Display with two-way mirror (optional)
+Requirements: **Python 3.11+**, **Node.js 20+** (to build the UI once), a webcam and a microphone. Chrome, Chromium or Edge for the kiosk window.
 
-## Installation
-
-### 1. Clone & Setup
 ```bash
 git clone https://github.com/Hidayatullahsattarkhail/AI-Smart-Gesture-Mirror.git
 cd AI-Smart-Gesture-Mirror
+./scripts/run.sh          # Windows: scripts\run.bat
 ```
 
-### 2. Install Dependencies
-Python 3.11 is recommended (MediaPipe wheels lag behind the newest Python releases).
-```bash
-pip install -r requirements.txt
-```
-On Windows you can run `quick_install.bat` instead; it also creates `config.json` for you.
+The first run creates a virtual environment, installs dependencies, builds the web UI, creates `config.json`, downloads the hand-tracking and wake-word models, and opens the mirror full-screen. Press **Alt+F4** (or **Cmd+Q**) to close the window; **Ctrl+C** in the terminal stops the engine.
 
-**Note for Raspberry Pi:**
-```bash
-sudo apt-get update
-sudo apt-get install python3-opencv python3-pyaudio libatlas-base-dev portaudio19-dev
-```
+Then edit `config.json` and add your keys:
 
-**Note for Windows:**
-- PyAudio might need Visual C++ Build Tools
-- Or use pre-built wheels: `pip install pipwin && pipwin install pyaudio`
+| Key | Where to get it | Enables |
+|---|---|---|
+| `weather.api_key` | [openweathermap.org](https://openweathermap.org/api) (free) | weather widget + weather questions |
+| `news.api_key` | [newsapi.org](https://newsapi.org) (free for development) | news widget + headlines |
+| `ai.api_key` + `ai.provider` | OpenAI / Google AI Studio / Anthropic, or `"ollama"` for a local model | free-form questions |
 
-### 3. Configuration
-Copy the example config and add your API keys:
-```bash
-cp config.example.json config.json
-```
-- **Weather**: [OpenWeatherMap](https://openweathermap.org/) API key
-- **News**: [NewsAPI](https://newsapi.org/) API key
-- **AI** (optional): set `ai.provider` to `openai`, `google` or `ollama` and add the matching key
-  - OpenAI: [platform.openai.com](https://platform.openai.com/)
-  - Google Gemini: [aistudio.google.com](https://aistudio.google.com/)
-  - Ollama: no key needed; runs a local model (set `ai.model`, e.g. `llama3`)
+Keys can also be given as environment variables: `OPENWEATHER_API_KEY`, `NEWSAPI_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`.
 
-The app still starts without `config.json` (it falls back to the example), but weather, news and AI show "API Key Required" until keys are added.
+Useful flags: `./scripts/run.sh --no-camera --no-voice` (UI only), `--no-browser` (serve only), `--port 9000`, `--log-level DEBUG`.
 
-### 4. Run Application
-```bash
-python main.py
-```
-
-**Controls:**
-- `F11`: Toggle fullscreen
-- `ESC`: Exit application
+Open the mirror at `http://localhost:8765/?kiosk=1` and the companion at `http://<your-ip>:8765/app` (or scan the QR card on the mirror).
 
 ## Configuration
 
-`config.json` (see `config.example.json` for the full template):
+`config.example.json` is the template; `config.json` is yours (git-ignored). The interesting knobs:
 
-```json
-{
-    "app": { "name": "Smart Mirror", "fullscreen": true },
-    "weather": {
-        "api_key": "YOUR_OPENWEATHERMAP_API_KEY",
-        "city": "Islamabad",
-        "units": "metric",
-        "update_interval_min": 10
-    },
-    "news": {
-        "api_key": "YOUR_NEWSAPI_KEY",
-        "source": "bbc-news",
-        "update_interval_min": 30
-    },
-    "calendar": { "max_events": 5 },
-    "ai": {
-        "provider": "openai",
-        "api_key": "YOUR_OPENAI_API_KEY",
-        "model": "gpt-4o-mini",
-        "api_url": "http://localhost:11434/api/generate"
-    },
-    "camera": { "device_id": 0, "width": 640, "height": 480, "use_oakd": false },
-    "gestures": {
-        "enabled": true,
-        "smoothing": 0.5,
-        "pinch_threshold": 0.35,
-        "pinch_release_threshold": 0.5,
-        "drag_threshold_px": 10
-    },
-    "voice": {
-        "enabled": true,
-        "wake_word": "hey mirror",
-        "model": "vosk-model-small-en-us-0.15"
-    }
-}
+```jsonc
+"app":      { "language": "auto" },                 // reply language: auto (match the speaker), en, ur
+"server":   { "port": 8765, "open_browser": true, "kiosk": true },
+"camera":   { "device_id": 0, "width": 640, "height": 480, "mirror": true },
+"gestures": { "smoothing": 0.5, "pinch_threshold": 0.35, "pinch_release_threshold": 0.5 },
+"voice":    {
+  "wake_word": "hey mirror",
+  "stt_engine": "whisper_local",                    // whisper_local | whisper_api | vosk (English only)
+  "whisper_model": "small",                         // tiny / base / small / medium (bigger = better Urdu, slower)
+  "languages": ["en", "ur"],
+  "tts_engine": "edge",                             // edge | openai | pyttsx3
+  "voices": { "en": "en-US-AriaNeural", "ur": "ur-PK-UzmaNeural" }
+},
+"ui":       { "theme": "aurora", "clock_24h": true }
 ```
 
-Notes:
-- `gestures.pinch_threshold` is the thumb-to-index distance **relative to hand size**, so it behaves the same whether your hand is near or far from the camera. Lower = must pinch tighter. `pinch_release_threshold` must be higher than it (hysteresis prevents flicker).
-- `gestures.smoothing`: 1.0 = no smoothing (fast, jittery), 0.2 = very smooth (laggy).
-- Set `gestures.enabled` or `voice.enabled` to `false` to run without a camera or microphone.
+Gesture tuning: if a pinch is never detected, raise `pinch_threshold` (e.g. 0.45); if the cursor turns red by itself, lower it. `smoothing` 1.0 is instant and jittery, 0.3 is smooth and slightly laggy.
 
-## Usage
+## Talking to the mirror
 
-### Gesture Control
-1. **Point with index finger** - Cursor follows your finger within the widget area
-2. **Pinch (thumb + index)** - Start dragging a widget
-3. **Move while pinching** - Drag the widget
-4. **Release pinch** - Drop the widget
+```
+Hey Mirror, what time is it            →  It is 7:45 PM.
+Hey Mirror, what's the weather         →  It is 24 degrees in Islamabad with clear sky.
+Hey Mirror, موسم کیسا ہے               →  اسلام آباد میں درجہ حرارت 24 ڈگری ہے اور موسم صاف ہے۔
+Hey Mirror, add note call the plumber  →  Note saved.   (appears in the Notes card)
+Hey Mirror, what's on my calendar      →  You have 2 upcoming events: Standup at 10:00, …
+Hey Mirror, hide the news / show news widget / mono theme
+Hey Mirror                             →  Yes?   (then just speak)
+```
 
-### Voice Control
-1. Say **"Hey Mirror"** followed by a command, e.g. "Hey Mirror, what's the weather"
-2. Or say **"Hey Mirror"** alone, wait for "Yes? How can I help?", then speak the command
-3. The mirror answers out loud, shows the reply at the bottom of the screen and brings the relevant widget to the front
-4. The microphone is muted while the mirror is speaking so it never answers itself
+Anything it does not recognise locally goes to the configured AI provider with the current context (time, weather, events, notes, who you are).
 
-### Widgets
-- **Clock**: Shows current time and date
-- **Weather**: Displays temperature and conditions
-- **Calendar**: Shows upcoming events
-- **News**: Scrolls through news headlines
-- **Notes**: Text editor for quick notes (auto-saves)
+## Phone companion
 
-## Architecture
+1. On the mirror, the **Pair your phone** card shows a QR code and a 6-digit code.
+2. Scan it (or open `http://<mirror-ip>:8765/app` and type the code). The phone receives a token; the card disappears.
+3. Tabs: **Home** (status, type a command), **Notes**, **Events** (one-off, daily or weekly), **Mirror** (widgets on/off, reset layout, theme, reply language), **Profiles** (people; face enrolment arrives in Phase 2).
+4. Add it to your home screen for an app-like experience. Manage paired phones with `GET/DELETE /api/pair/devices`.
 
-### Technology Stack
-- **UI Framework**: PyQt6 (migrated from Tkinter)
-- **Hand Tracking**: MediaPipe
-- **Computer Vision**: OpenCV
-- **Voice Recognition**: VOSK (offline)
-- **Text-to-Speech**: pyttsx3
-- **AI**: OpenAI / Google Gemini / Ollama (optional)
+The REST API is documented live at `http://localhost:8765/api/docs`.
 
-### Threading model
-The Qt UI thread only paints. Camera + MediaPipe run on a gesture thread, the microphone + VOSK on a voice thread, text-to-speech on its own worker, voice commands (including AI and weather lookups) on a command worker, and weather/news HTTP requests on short-lived background threads. Everything reports back to the UI through Qt signals, so the clock never freezes while the mirror waits on the network.
+## Raspberry Pi
 
-### Key Components
-- `main.py`: Application entry point
-- `modules/gesture_controller.py`: Hand tracking and gesture recognition
-- `modules/ui_manager.py`: UI management and widget coordination
-- `modules/voice_controller.py`: Wake word, speech recognition and text-to-speech
-- `modules/command_processor.py`: Turns recognised speech into replies and UI actions
-- `modules/ai_assistant.py`: OpenAI / Gemini / Ollama backends
-- `ui/draggable_widget.py`: Base class for draggable widgets
-- `ui/virtual_cursor.py`: Virtual cursor overlay
+Tested target: Raspberry Pi 5 with Raspberry Pi OS Bookworm (64-bit), a USB webcam or Camera Module, a USB microphone, speakers or HDMI audio.
 
-## Autostart on Raspberry Pi
+```bash
+git clone https://github.com/Hidayatullahsattarkhail/AI-Smart-Gesture-Mirror.git
+cd AI-Smart-Gesture-Mirror
+./scripts/install.sh --service      # installs everything and two systemd services
+```
 
-1. Copy the service file:
-   ```bash
-   sudo cp system/smart_mirror.service /etc/systemd/system/
-   ```
-
-2. Edit the service file to set the correct path:
-   ```bash
-   sudo nano /etc/systemd/system/smart_mirror.service
-   ```
-
-3. Reload and enable:
-   ```bash
-   sudo systemctl daemon-reload
-   sudo systemctl enable smart_mirror.service
-   sudo systemctl start smart_mirror.service
-   ```
-
-## Troubleshooting
-
-### Camera Issues
-- Check camera permissions
-- Try different `device_id` values (0, 1, 2...)
-- For OAK-D, ensure USB connection and drivers
-
-### Gesture Not Working
-- Ensure good lighting
-- Keep hand within camera view
-- Check camera is not blocked
-- Adjust `sensitivity` in config.json
-
-### Voice Commands Not Working
-- Check microphone permissions
-- Watch the console: it prints `Heard: ...` for every recognised phrase, so you can see what VOSK understood
-- The first run downloads the VOSK model (about 40 MB); make sure the mirror has internet access that one time
-- List microphones: `python -c "import pyaudio; p=pyaudio.PyAudio(); print([p.get_device_info_by_index(i)['name'] for i in range(p.get_device_count())])"`
-
-### Widgets Not Dragging
-- The cursor turns red while a pinch is detected; if it never turns red, raise `gestures.pinch_threshold` in `config.json` (e.g. 0.45)
-- If it flickers red, lower `pinch_threshold` or raise `pinch_release_threshold`
-- Ensure the cursor is over the widget when you pinch; the widget glows while it is being dragged
+`smart-mirror.service` runs the engine at boot, `smart-mirror-kiosk.service` opens Chromium full-screen on the attached display. Logs: `journalctl -u smart-mirror -f`. The installer picks `whisper_model: "base"` for the Pi; switch `stt_engine` to `whisper_api` for the best Urdu accuracy if you have an OpenAI key.
 
 ## Development
 
-### Project Structure
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest -q                         # engine tests (config, bus, store, intents, server, gestures, voice logic)
+ruff check .                      # lint
+python -m mirror --no-camera --no-voice --no-browser
+
+cd web && npm install
+npm run dev                       # Vite dev server on :5173, proxies /api and /ws to the engine on :8765
+npm run mock && npm run shots     # mock engine + Playwright screenshots of kiosk and companion
+npm run build                     # → mirror/server/static (served by the engine)
 ```
-smart_mirror/
-├── main.py                 # Application entry
-├── config.example.json     # Configuration template (copy to config.json)
-├── modules/                # Core modules
-│   ├── gesture_controller.py
-│   ├── ui_manager.py
-│   ├── voice_controller.py
-│   └── [services]
-├── ui/                     # UI components
-│   ├── virtual_cursor.py
-│   ├── draggable_widget.py
-│   └── components/
-├── gestures/               # Gesture recognition
-│   ├── camera.py
-│   ├── gesture_recognizer.py
-│   └── cursor_controller.py
-└── system/                 # System files
+
+Set `"server": {"dev_ui_url": "http://localhost:5173"}` to have the engine redirect to the Vite dev server while you work on the UI.
+
+### Architecture
+
 ```
+mirror/            Python engine  (python -m mirror)
+  core/            config (pydantic), event bus, SQLite store
+  vision/          camera, MediaPipe HandLandmarker, gesture state machine  (faces, pose next)
+  voice/           VOSK wake word, VAD, Whisper STT, edge-tts/pyttsx3 TTS, conversation loop
+  ai/              intent router (en + ur), LLM providers, assistant with context + memory
+  services/        weather, news, calendar, notes
+  server/          FastAPI REST, WebSocket hub, pairing, static UI
+web/               React + Vite + Tailwind: kiosk (/) and companion (/app)
+scripts/           run.sh, run.bat, install.sh (Raspberry Pi)
+system/            systemd units
+tests/             pytest
+docs/ROADMAP.md    vision, protocol, phases
+legacy/            the original PyQt6 app (v1), kept runnable for reference
+```
+
+Engine ⇄ UI protocol (WebSocket frames, REST endpoints, event topics) is specified in [`docs/ROADMAP.md`](docs/ROADMAP.md#23-websocket-protocol-ws).
+
+## Roadmap
+
+- **Phase 2 — Recognizes you:** face enrolment from the phone, per-person layouts and notes, greeting by name, presence wake/sleep, "how do I look?" via a vision model.
+- **Phase 3 — Real conversation:** streaming speech in and out, interrupt the mirror by talking, memory of past conversations, proactive morning briefing.
+- **Phase 4 — Fitness coach:** pose tracking, rep counting with form feedback, posture alerts.
+- **Phase 5 — Product:** hardened Pi image, update command, plugin SDK, demo kit.
+
+## Troubleshooting
+
+- **Blank window / "Engine is running" page:** the UI is not built. Run `cd web && npm install && npm run build`, or let `scripts/run.sh` do it (needs Node 20+).
+- **Cursor does not move:** check `camera.device_id` (try 1 or 2), good lighting, and that the camera is not used by another app. The status chip top-left shows "Camera off" when the engine could not open it.
+- **No voice:** the first start downloads the VOSK (40 MB) and Whisper (≈500 MB for `small`) models; watch the console. On Linux install `portaudio19-dev libsndfile1`. If no speech is heard at all, check the microphone with `python -c "import sounddevice as sd; print(sd.query_devices())"`.
+- **Urdu is mis-heard as Hindi:** expected with the smallest models; use `whisper_model: "medium"` on a PC, or `stt_engine: "whisper_api"`.
+- **MediaPipe import error on Linux:** `sudo apt install libgles2 libegl1`.
 
 ## License
 
-This project is open source. Feel free to modify and use as needed.
-
-## Credits
-
-- MediaPipe for hand tracking
-- PyQt6 for UI framework
-- OpenCV for computer vision
+MIT — see [LICENSE](LICENSE).

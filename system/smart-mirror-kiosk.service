@@ -1,0 +1,22 @@
+[Unit]
+Description=Smart Mirror kiosk window (Chromium full-screen)
+After=graphical.target smart-mirror.service
+Wants=smart-mirror.service
+
+[Service]
+Type=simple
+User=__USER__
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/home/__USER__/.Xauthority
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+# Wait for the engine to answer before opening the window
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do curl -sf http://localhost:8765/api/status >/dev/null && exit 0; sleep 1; done; exit 1'
+ExecStart=__CHROMIUM__ --kiosk --app=http://localhost:8765/?kiosk=1 --noerrdialogs --disable-infobars \
+  --disable-session-crashed-bubble --autoplay-policy=no-user-gesture-required --ozone-platform-hint=auto \
+  --check-for-update-interval=31536000 --user-data-dir=/home/__USER__/.smart-mirror-kiosk
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target

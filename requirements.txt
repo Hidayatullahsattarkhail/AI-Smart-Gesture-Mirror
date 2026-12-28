@@ -1,23 +1,31 @@
-# Smart Mirror dependencies. Tested with Python 3.11 (MediaPipe wheels lag
-# behind the newest Python releases, so prefer 3.11 or 3.12).
+# Smart Mirror 2.0 engine. Python 3.11+ recommended (3.11–3.13 tested).
+#   pip install -r requirements.txt
 
-# UI
-PyQt6>=6.6
+# Engine + server
+fastapi>=0.110
+uvicorn[standard]>=0.29
+httpx>=0.27
+pydantic>=2.6
+qrcode>=7.4
 
-# Computer vision / gestures
-opencv-python-headless>=4.8
-mediapipe>=0.10.9
-numpy<2.0
-# depthai  # Optional: OAK-D camera support. Crashes on macOS if no OAK-D is attached.
+# Vision (MediaPipe Tasks API + OpenCV)
+mediapipe>=0.10.14
+opencv-python-headless>=4.9
+numpy
 
-# Voice (offline speech recognition + text-to-speech)
+# Voice
+sounddevice>=0.4.6
+soundfile>=0.12
 vosk>=0.3.45
-pyaudio
-pyttsx3
+faster-whisper>=1.0
+edge-tts>=6.1
+webrtcvad-wheels>=2.0 ; python_version < "3.13"
+pyttsx3>=2.90
 
-# Network
-requests>=2.31
-
-# AI assistant backends (install the one you use; all are optional)
+# AI providers (all optional; install the one you use)
 openai>=1.0
 google-genai>=1.0
+anthropic>=0.40
+
+# Optional hardware
+# depthai            # OAK-D camera

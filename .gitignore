@@ -51,3 +51,15 @@ vosk-model-*/
 
 # Local calendar data (copy from calendar_events.example.json)
 calendar_events.json
+
+# New engine / web UI
+node_modules/
+web/dist/
+mirror/server/static/
+data/
+models/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.env

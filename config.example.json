@@ -1,7 +1,14 @@
 {
     "app": {
         "name": "Smart Mirror",
-        "fullscreen": true
+        "log_level": "INFO",
+        "language": "auto"
+    },
+    "server": {
+        "host": "0.0.0.0",
+        "port": 8765,
+        "open_browser": true,
+        "kiosk": true
     },
     "weather": {
         "api_key": "YOUR_OPENWEATHERMAP_API_KEY",
@@ -15,30 +22,54 @@
         "update_interval_min": 30
     },
     "calendar": {
-        "max_events": 5
+        "max_events": 5,
+        "lookahead_days": 7
     },
     "ai": {
         "provider": "openai",
         "api_key": "YOUR_OPENAI_API_KEY",
-        "model": "gpt-4o-mini",
-        "api_url": "http://localhost:11434/api/generate"
+        "model": "",
+        "api_url": "http://localhost:11434",
+        "persona_name": "Mirror"
     },
     "camera": {
+        "enabled": true,
         "device_id": 0,
         "width": 640,
         "height": 480,
-        "use_oakd": false
+        "fps": 30,
+        "use_oakd": false,
+        "mirror": true
     },
     "gestures": {
         "enabled": true,
         "smoothing": 0.5,
         "pinch_threshold": 0.35,
-        "pinch_release_threshold": 0.5,
-        "drag_threshold_px": 10
+        "pinch_release_threshold": 0.5
     },
     "voice": {
         "enabled": true,
         "wake_word": "hey mirror",
-        "model": "vosk-model-small-en-us-0.15"
+        "stt_engine": "whisper_local",
+        "whisper_model": "small",
+        "languages": ["en", "ur"],
+        "tts_engine": "edge",
+        "voices": {
+            "en": "en-US-AriaNeural",
+            "ur": "ur-PK-UzmaNeural"
+        },
+        "follow_up_seconds": 8
+    },
+    "faces": {
+        "enabled": true,
+        "greet": true
+    },
+    "fitness": {
+        "enabled": true
+    },
+    "ui": {
+        "theme": "aurora",
+        "show_motivation": true,
+        "clock_24h": true
     }
 }

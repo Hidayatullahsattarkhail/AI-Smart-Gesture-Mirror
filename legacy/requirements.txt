@@ -1,0 +1,11 @@
+# Dependencies for the original PyQt6 Smart Mirror (legacy/). Python 3.11 recommended.
+PyQt6>=6.6
+opencv-python-headless>=4.8
+mediapipe>=0.10.9,<1.0   # the legacy app uses the mp.solutions API, removed in MediaPipe 1.x
+numpy<2.0
+vosk>=0.3.45
+pyaudio
+pyttsx3
+requests>=2.31
+openai>=1.0
+google-genai>=1.0

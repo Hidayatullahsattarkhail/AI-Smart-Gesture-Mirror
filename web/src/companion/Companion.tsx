@@ -1,0 +1,108 @@
+import { AnimatePresence, motion } from 'framer-motion'
+import { CalendarDays, Home, LayoutGrid, StickyNote, Users } from 'lucide-react'
+import { useEffect, useState, type ComponentType } from 'react'
+import { getToken, setUnauthorizedHandler } from '../lib/api'
+import { useMirror } from '../store'
+import { PairScreen } from './PairScreen'
+import { HomeTab } from './tabs/HomeTab'
+import { NotesTab } from './tabs/NotesTab'
+import { EventsTab } from './tabs/EventsTab'
+import { MirrorTab } from './tabs/MirrorTab'
+import { ProfilesTab } from './tabs/ProfilesTab'
+
+type TabKey = 'home' | 'notes' | 'events' | 'mirror' | 'profiles'
+
+const TABS: { key: TabKey; label: string; icon: ComponentType<{ className?: string }>; view: ComponentType }[] = [
+  { key: 'home', label: 'Home', icon: Home, view: HomeTab },
+  { key: 'notes', label: 'Notes', icon: StickyNote, view: NotesTab },
+  { key: 'events', label: 'Events', icon: CalendarDays, view: EventsTab },
+  { key: 'mirror', label: 'Mirror', icon: LayoutGrid, view: MirrorTab },
+  { key: 'profiles', label: 'Profiles', icon: Users, view: ProfilesTab },
+]
+
+export function Companion() {
+  const [token, setTokenState] = useState<string | null>(() => getToken())
+  const [tab, setTab] = useState<TabKey>('home')
+  const connect = useMirror((s) => s.connect)
+  const connection = useMirror((s) => s.connection)
+  const appName = useMirror((s) => s.config?.app_name ?? 'Smart Mirror')
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setTokenState(null))
+    return () => setUnauthorizedHandler(null)
+  }, [])
+
+  useEffect(() => {
+    if (!token) return
+    connect('companion', token)
+    return () => useMirror.getState().disconnect()
+  }, [token, connect])
+
+  useEffect(() => {
+    document.title = `${appName} · Companion`
+  }, [appName])
+
+  if (!token) return <PairScreen onPaired={setTokenState} />
+
+  const active = TABS.find((t) => t.key === tab) ?? TABS[0]
+  const View = active.view
+  const dot = connection === 'open' ? 'var(--accent)' : connection === 'connecting' ? '#fbbf24' : 'var(--danger)'
+
+  return (
+    <div className="mx-auto flex min-h-screen w-full max-w-md flex-col">
+      <header
+        className="sticky top-0 z-20 flex items-center justify-between px-5 pb-3 pt-[calc(env(safe-area-inset-top)+1rem)]"
+        style={{ background: 'linear-gradient(var(--bg) 70%, transparent)' }}
+      >
+        <div>
+          <div className="text-xs uppercase tracking-[0.2em]" style={{ color: 'var(--faint)' }}>
+            {appName}
+          </div>
+          <h1 className="text-xl font-light">{active.label}</h1>
+        </div>
+        <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--muted)' }}>
+          <span className="h-2 w-2 rounded-full" style={{ background: dot, boxShadow: `0 0 8px ${dot}` }} />
+          {connection === 'open' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Offline'}
+        </div>
+      </header>
+
+      <main className="flex-1 px-5 pb-28">
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={active.key}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.22 }}
+          >
+            <View />
+          </motion.div>
+        </AnimatePresence>
+      </main>
+
+      <nav
+        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-md justify-around px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-2"
+        style={{
+          background: 'rgba(5,6,10,0.85)',
+          backdropFilter: 'blur(18px)',
+          borderTop: '1px solid var(--border)',
+        }}
+      >
+        {TABS.map(({ key, label, icon: Icon }) => {
+          const on = key === tab
+          return (
+            <button
+              key={key}
+              onClick={() => setTab(key)}
+              className="flex flex-1 flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] transition"
+              style={{ color: on ? 'var(--accent)' : 'var(--faint)' }}
+            >
+              <Icon className="h-5 w-5" />
+              {label}
+            </button>
+          )
+        })}
+      </nav>
+    </div>
+  )
+}

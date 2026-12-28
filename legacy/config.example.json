@@ -1,0 +1,44 @@
+{
+    "app": {
+        "name": "Smart Mirror",
+        "fullscreen": true
+    },
+    "weather": {
+        "api_key": "YOUR_OPENWEATHERMAP_API_KEY",
+        "city": "Islamabad",
+        "units": "metric",
+        "update_interval_min": 10
+    },
+    "news": {
+        "api_key": "YOUR_NEWSAPI_KEY",
+        "source": "bbc-news",
+        "update_interval_min": 30
+    },
+    "calendar": {
+        "max_events": 5
+    },
+    "ai": {
+        "provider": "openai",
+        "api_key": "YOUR_OPENAI_API_KEY",
+        "model": "gpt-4o-mini",
+        "api_url": "http://localhost:11434/api/generate"
+    },
+    "camera": {
+        "device_id": 0,
+        "width": 640,
+        "height": 480,
+        "use_oakd": false
+    },
+    "gestures": {
+        "enabled": true,
+        "smoothing": 0.5,
+        "pinch_threshold": 0.35,
+        "pinch_release_threshold": 0.5,
+        "drag_threshold_px": 10
+    },
+    "voice": {
+        "enabled": true,
+        "wake_word": "hey mirror",
+        "model": "vosk-model-small-en-us-0.15"
+    }
+}
