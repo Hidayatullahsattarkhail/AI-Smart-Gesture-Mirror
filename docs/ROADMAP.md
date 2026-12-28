@@ -160,17 +160,17 @@ Every phase ends with a mirror that runs end-to-end and can be demoed.
 - [x] Intents: play/pause/resume/next/previous/volume/what's playing; set/list/cancel alarm; set/cancel timer; snooze; "stop" dismisses a ringing alarm or pauses music
 - [x] REST + WS commands, kiosk now-playing + alarms widgets, ringing overlay, companion Music and Alarms tabs
 
-### Phase 2 — The mirror recognizes you (engine ✅, UI in progress)
+### Phase 2 — The mirror recognizes you ✅ done
 - [x] Face detection → presence (`vision.presence`, with a leave timeout)
 - [x] Face enrolment through the mirror camera (`POST /api/users/{id}/faces`, samples over consecutive frames)
 - [x] Recognition (YuNet + SFace, cosine match, N-frame confirmation) → `vision.identity`; per-user layouts, notes, calendar, alarms switch automatically
 - [x] Greeting by name with time-of-day, at most every 30 min per person, in the person's language
 - [x] "How do I look?" → current frame to a vision-capable model (OpenAI / Gemini / Claude / Ollama vision)
-- [ ] Companion: enrolment flow with live camera preview; kiosk: presence-based dimming
+- [x] Companion: enrolment flow with live camera preview, memory and workout screens; kiosk: presence-based dimming, enrolment toast
 
 **Accept when:** two enrolled people walk up in turn and each sees their own layout and hears their own name.
 
-### Phase 3 — Real conversation and memory (engine ✅)
+### Phase 3 — Real conversation and memory ✅ done
 - [x] Sentence-chunked TTS with one-ahead synthesis (first words sooner on long replies)
 - [x] Barge-in: speaking over the mirror stops it and it listens immediately (echo-calibrated detector)
 - [x] Follow-up window: no wake word needed for 8 s after a reply
@@ -179,19 +179,21 @@ Every phase ends with a mirror that runs end-to-end and can be demoed.
 - [x] Urdu replies when the user spoke Urdu; Roman Urdu handled by the LLM
 - [x] Token-streaming LLM providers: sentences are spoken while the rest of the answer is still being generated; `assistant.partial` events let the kiosk show the text as it forms
 
-### Phase 4 — Fitness and posture coach (engine ✅, UI in progress)
+### Phase 4 — Fitness and posture coach ✅ done
 - [x] PoseLandmarker (Tasks API), every frame during workouts, every 15th frame for posture checks
 - [x] Exercise library: squats, lunges, push-ups, bicep curls, shoulder press, sit-ups, jumping jacks, plank (hold timer)
 - [x] Rep counting from joint angles with hysteresis; spoken counts and form cues ("go a little lower") with cooldown; auto-stop at target
 - [x] Posture monitor (shoulder tilt, forward head, torso collapse) with one gentle reminder per 10 minutes
 - [x] Workout history per user (`/api/fitness/history`, `/api/users/{id}/workouts`)
-- [ ] Kiosk: skeleton + rep overlay; companion: Fitness tab with start/stop and history
+- [x] Kiosk: skeleton + rep overlay, posture chip; companion: Fitness tab with start/stop, live card and history
 
-### Phase 5 — Product
-- Raspberry Pi 5 installer hardening, kiosk autostart, read-only root option
-- `mirror update` command (git pull + rebuild) and version banner
-- Plugin SDK: a widget = Python data provider + React component; docs and a template
-- Demo script, screenshots, pitch deck assets
+### Phase 5 — Product (in progress)
+- [x] Raspberry Pi installer with kiosk autostart (`scripts/install.sh --service`)
+- [x] `scripts/update.sh` (pull, rebuild, restart)
+- [x] Plugin guide (`docs/PLUGINS.md`)
+- [x] Demo script (`docs/DEMO.md`) and screenshots
+- [ ] Read-only root / SD-card image, version banner, pitch deck assets
+- [ ] Real-hardware test pass: camera, microphone, speakers, Spotify sign-in, each AI provider with a live key
 
 ---
 

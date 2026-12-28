@@ -2,28 +2,27 @@
 
 A smart mirror that **recognizes you**, **talks back in English and Urdu**, **remembers**, is controlled by **hand gestures** or **your phone**, plays your **music**, wakes you with **alarms**, and **coaches your workouts**. Built as a product: a Python engine, a kiosk web UI, a phone companion app and a one-command install for a PC today and a Raspberry Pi kit tomorrow.
 
-> **Status:** the engine for every feature below is complete and tested; the kiosk and phone screens for face enrolment, presence dimming and the live workout overlay are the next UI step (everything else has its UI). See [`docs/ROADMAP.md`](docs/ROADMAP.md).
-
 ![Kiosk UI](docs/images/kiosk.png)
 
 | | |
 |---|---|
-| ![Alarm ringing](docs/images/ringing.png) | ![Urdu reply](docs/images/kiosk-urdu.png) |
-| ![Companion music](docs/images/companion-music.png) | ![Companion alarms](docs/images/companion-alarms.png) |
+| ![Workout overlay](docs/images/fitness.png) | ![Alarm ringing](docs/images/ringing.png) |
+| ![Urdu reply](docs/images/kiosk-urdu.png) | ![Companion: enrol your face](docs/images/companion-profile.png) |
+| ![Companion music](docs/images/companion-music.png) | ![Companion fitness](docs/images/companion-fitness.png) |
 
 ## What it does
 
 | | |
 |---|---|
-| **Recognizes you** | Enrol your face through the mirror's camera (one API call today; the phone screen is next). When you walk up, the mirror greets you by name, switches to **your** layout, notes, events and alarms, and gives you a **morning briefing** the first time it sees you each day: weather, today's events, open notes, top headline. |
+| **Recognizes you** | Enrol your face from the phone in ten seconds. When you walk up, the mirror greets you by name, switches to **your** layout, notes, events and alarms, and gives you a **morning briefing** the first time it sees you each day: weather, today's events, open notes, top headline. When nobody is there the screen dims. |
 | **Talks back, in your language** | Say **"Hey Mirror"** and ask anything in English or Urdu. Built-in answers for time, date, weather, news, calendar, notes, music, alarms, timers and workouts; everything else goes to the AI provider you choose (OpenAI, Gemini, Claude or a local Ollama model) with live context. Replies stream sentence by sentence with neural voices (`ur-PK-UzmaNeural` for Urdu). Talk over it and it stops and listens. For 8 s after a reply you can follow up without the wake word. |
 | **Remembers** | Conversation history per person plus durable facts it extracts on its own ("User's sister's wedding is on the 14th"), used in later answers and editable from the phone. |
 | **Sees you** | "How do I look?" sends the camera frame to a vision model for an honest comment on your outfit and mood. |
 | **Gestures** | Point to move a cursor, pinch to grab a widget, drag, release. Pinch-release is a click (buttons work, e.g. Dismiss on a ringing alarm). Swipe to skip tracks or cycle the news. Pinch detection is normalised by hand size, so it works near or far. |
 | **Music** | "Play some music", "play Arijit Singh", "گانا چلاؤ", pause, next, volume. Your own files from `music/` or Spotify (Premium) on any Spotify Connect device. Volume ducks while the mirror talks. |
 | **Alarms & timers** | "Set an alarm for 7", "wake me at 6:30 on weekdays", "صبح ساڑھے سات بجے الارم لگاؤ", "timer 10 minutes", "remind me in 20 minutes to check the oven". Rings with a tone and a spoken reminder; say "stop" or "snooze", pinch the button, or dismiss from the phone. |
-| **Fitness coach** | "Let's do 10 squats" / "count my push-ups" / "اسکواٹس شروع کرو". Rep counting from joint angles with form cues ("go a little lower"), plank timer, jumping jacks, curls, presses, lunges, sit-ups. Counts out loud, stops at your target, saves history. Between workouts it watches your posture and nudges you gently. (On-screen skeleton overlay: next UI step.) |
-| **Phone companion** | Scan the QR on the mirror. Notes, events, alarms, timers, music controls, widget layout, themes, reply language, profiles. Installable web app, no app store. (Face enrolment, memory and workout screens: next UI step; the API for them is live.) |
+| **Fitness coach** | "Let's do 10 squats" / "count my push-ups" / "اسکواٹس شروع کرو". Rep counting from joint angles with form cues ("go a little lower"), plank timer, jumping jacks, curls, presses, lunges, sit-ups. Counts out loud, stops at your target, saves history. A glowing skeleton and rep counter appear on the mirror while you train. Between workouts it watches your posture and nudges you gently. |
+| **Phone companion** | Scan the QR on the mirror. Notes, events, alarms, timers, music controls, workouts, widget layout, themes, reply language, profiles with face enrolment, what the mirror remembers, workout history. Installable web app, no app store. |
 | **Widgets & themes** | Clock, weather, news, calendar, notes, now playing, alarms, a motivation line. Glass cards on near-black, four themes (Aurora, Midnight, Ember, Mono), 720p to 4K. |
 
 Everything local by default: wake word, speech recognition (Whisper), face recognition, gestures and pose all run on the device. Cloud is used only for the AI provider you configure, Spotify, weather and news.
@@ -56,11 +55,7 @@ Flags: `./scripts/run.sh --no-camera --no-voice` (UI only), `--no-browser` (serv
 ## Set it up for you
 
 1. **Pair your phone**: scan the QR card on the mirror (or open `/app` and type the 6-digit code).
-2. **Create your profile** in the companion (Mirror → Profiles → add). Then, standing in front of the mirror, enrol your face with one request (the phone screen for this is next):
-   ```bash
-   curl -X POST http://localhost:8765/api/users/1/faces     # collects 5 samples over the next seconds
-   curl http://localhost:8765/api/users/1/faces              # → face_count
-   ```
+2. **Create your profile** in the companion (Mirror → Profiles → add), open it and press **Enrol face**: stand in front of the mirror, look at the camera and move your head slightly while it collects 5 samples. Set your reply language there too.
 3. **Put songs** in `music/` (sub-folders become collections) or connect Spotify from the Music tab.
 4. Walk away and come back: the mirror greets you by name.
 
