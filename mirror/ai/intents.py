@@ -204,7 +204,8 @@ def _match_fitness(t: str) -> Intent | None:
     if has_word(t, "stop", "end", "finish", "done", "cancel", "بند", "ختم", "بس") and (workout_words or ex or
                                                                                         has_word(t, "counting", "گننا")):
         return Intent("workout_stop")
-    if (workout_words or ex) and has_word(t, "how many", "count so far", "my reps", "how am i doing", "کتنے", "کتنی"):
+    if has_word(t, "how many so far", "how many reps", "my reps", "count so far", "how am i doing", "کتنے ہو گئے",
+                "کتنی ہو گئیں", "کتنے ہوئے") or ((workout_words or ex) and has_word(t, "how many", "کتنے", "کتنی")):
         return Intent("workout_status")
     if ex and has_word(t, "start", "begin", "count", "let's do", "lets do", "do", "time", "track", "شروع", "گنو",
                        "کرتے ہیں", "کراؤ"):

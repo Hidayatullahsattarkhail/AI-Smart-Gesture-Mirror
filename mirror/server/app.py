@@ -76,6 +76,10 @@ class EnrolIn(BaseModel):
     samples: int = Field(default=5, ge=1, le=15)
 
 
+class FactIn(BaseModel):
+    fact: str = Field(min_length=3, max_length=200)
+
+
 class SayIn(BaseModel):
     text: str = Field(min_length=1, max_length=500)
     lang: str | None = None
@@ -303,6 +307,26 @@ def create_app(engine: Engine) -> FastAPI:
         if engine.vision is not None:
             engine.vision.reload_faces()
         return store.get_user(user_id)  # type: ignore[return-value]
+
+    # ------------------------------------------------------------ memory
+    @app.get("/api/users/{user_id}/facts", dependencies=[auth])
+    async def facts_list(user_id: int) -> list[dict[str, Any]]:
+        return store.list_facts(user_id, limit=100)
+
+    @app.post("/api/users/{user_id}/facts", dependencies=[auth], status_code=201)
+    async def facts_add(user_id: int, body: FactIn) -> dict[str, Any]:
+        if not store.get_user(user_id):
+            raise HTTPException(status_code=404, detail="No such user")
+        return store.add_fact(user_id, body.fact)
+
+    @app.delete("/api/users/{user_id}/facts/{fact_id}", dependencies=[auth])
+    async def facts_delete(user_id: int, fact_id: int) -> dict[str, Any]:
+        store.delete_fact(fact_id)
+        return {"ok": True}
+
+    @app.get("/api/users/{user_id}/workouts", dependencies=[auth])
+    async def user_workouts(user_id: int) -> list[dict[str, Any]]:
+        return store.list_workouts(user_id, limit=50)
 
     # --------------------------------------------------------- face enrolment
     @app.post("/api/users/{user_id}/faces", dependencies=[auth], status_code=202)
