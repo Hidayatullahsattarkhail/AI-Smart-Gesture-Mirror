@@ -2,8 +2,10 @@ import { create } from 'zustand'
 import { MirrorSocket } from './lib/ws'
 import type {
   CalendarData,
+  AlarmsData,
   IdentityData,
   Layout,
+  MusicData,
   NewsData,
   NotesData,
   PublicConfig,
@@ -42,6 +44,10 @@ interface MirrorState {
   news?: NewsData
   calendar?: CalendarData
   notes?: NotesData
+  music?: MusicData
+  musicAt: number
+  alarms?: AlarmsData
+  alarmsAt: number
   systemStatus?: SystemStatus
 
   voice: VoiceStateData
@@ -69,6 +75,7 @@ interface MirrorState {
   dismissToast: (id: number) => void
   advanceNews: (delta: number) => void
   setShowPairing: (show: boolean, forced?: boolean) => void
+  command: (action: string, extra?: Record<string, unknown>) => void
 }
 
 export const useMirror = create<MirrorState>((set, get) => ({
@@ -82,6 +89,8 @@ export const useMirror = create<MirrorState>((set, get) => ({
   showPairing: false,
   pairingForced: false,
   voice: { state: 'idle' },
+  musicAt: 0,
+  alarmsAt: 0,
   toasts: [],
   dragging: null,
   newsIndex: 0,
@@ -157,6 +166,24 @@ export const useMirror = create<MirrorState>((set, get) => ({
       case 'data.notes':
         set({ notes: d as NotesData, dataVersion: get().dataVersion + 1 })
         break
+      case 'data.music':
+        set({ music: d as MusicData, musicAt: Date.now() })
+        break
+      case 'data.alarms':
+        set({ alarms: d as AlarmsData, alarmsAt: Date.now(), dataVersion: get().dataVersion + 1 })
+        break
+      case 'alarm.ring': {
+        const ringing = d as AlarmsData['ringing']
+        const current = get().alarms ?? { alarms: [], timers: [], ringing: null }
+        set({ alarms: { ...current, ringing }, alarmsAt: Date.now() })
+        break
+      }
+      case 'alarm.dismissed':
+      case 'alarm.snoozed': {
+        const current = get().alarms
+        if (current?.ringing) set({ alarms: { ...current, ringing: null }, alarmsAt: Date.now() })
+        break
+      }
       case 'system.status':
         set({ systemStatus: d as SystemStatus })
         break
@@ -247,6 +274,10 @@ export const useMirror = create<MirrorState>((set, get) => ({
   advanceNews: (delta) => set({ newsIndex: get().newsIndex + delta, newsChangedAt: Date.now() }),
 
   setShowPairing: (show, forced = false) => set({ showPairing: show, pairingForced: forced && show }),
+
+  command: (action, extra = {}) => {
+    get().send({ type: 'command', action, ...extra })
+  },
 }))
 
 export const selectTheme = (s: MirrorState): string => s.settings.theme || s.config?.ui.theme || 'aurora'

@@ -171,6 +171,16 @@ body.companion {
   100% { transform: translate(8%, 12%) scale(1.1); }
 }
 
+@keyframes eq-bar {
+  0%, 100% { transform: scaleY(0.25); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes ring-pulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 var(--glow), 0 30px 80px rgba(0, 0, 0, 0.6); }
+  50% { transform: scale(1.015); box-shadow: 0 0 0 1.2vh var(--glow), 0 30px 80px rgba(0, 0, 0, 0.6); }
+}
+
 @keyframes pulse-dot {
   0%, 100% { opacity: 0.35; transform: scale(0.8); }
   50% { opacity: 1; transform: scale(1.1); }

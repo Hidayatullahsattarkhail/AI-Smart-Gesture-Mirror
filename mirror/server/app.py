@@ -500,7 +500,8 @@ def create_app(engine: Engine) -> FastAPI:
 
     @app.post("/api/timers", dependencies=[auth], status_code=201)
     async def timers_add(body: TimerIn) -> dict[str, Any]:
-        return _alarms().add_timer(body.seconds, body.label)
+        timer = _alarms().add_timer(body.seconds, body.label)
+        return {**timer, "remaining": body.seconds}
 
     @app.delete("/api/timers/{timer_id}", dependencies=[auth])
     async def timers_delete(timer_id: int) -> dict[str, Any]:

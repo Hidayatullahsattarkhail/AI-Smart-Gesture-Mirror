@@ -22,7 +22,7 @@ const HOST = '127.0.0.1'
 // ----------------------------------------------------------------------------- state
 const now = () => Date.now() / 1000
 const state = {
-  settings: { theme: 'aurora', language: 'auto', widgets: ['clock', 'weather', 'news', 'calendar', 'notes', 'motivation'] },
+  settings: { theme: 'aurora', language: 'auto', widgets: ['clock', 'weather', 'news', 'calendar', 'notes', 'motivation', 'music', 'alarms'] },
   layout: {
     // Partial layout on purpose: the UI must fall back to defaults for the rest.
     clock: { x: 0.04, y: 0.05, w: 0.3, h: 0.2, visible: true },
@@ -46,6 +46,16 @@ const state = {
   lastLayoutSave: null,
   nextId: 100,
   auto: { drag: true, voice: true, identity: true },
+  music: { state: 'playing', source: 'local', queue: [], index: 0, position: 30, volume: 60 },
+  spotify: { configured: true, connected: false },
+  alarms: [
+    { id: 1, time: '07:00', label: 'Gym', days: ['mon', 'tue', 'wed', 'thu', 'fri'], enabled: true, user_id: 0 },
+    { id: 2, time: '21:30', label: '', days: null, enabled: true, user_id: 0 },
+  ],
+  timers: [{ id: 1, label: 'Tea', duration: 25, ends_at: now() + 25, ends_at_iso: '' }],
+  ringing: null,
+  snoozed: [],
+  commands: [],
 }
 const retained = {
   'data.weather': {
@@ -73,8 +83,121 @@ const publicConfig = {
   language: 'auto',
   languages: ['en', 'ur'],
   ui: { theme: 'aurora', show_motivation: true, clock_24h: true, scale: 1, widgets: state.settings.widgets },
-  features: { gestures: true, voice: true, faces: true, fitness: true, ai: true },
+  features: { gestures: true, voice: true, faces: true, fitness: true, ai: true, music: true, alarms: true },
 }
+
+
+// ----------------------------------------------------------------------------- music + alarms (mock)
+const LIBRARY = [
+  { title: 'Tum Hi Ho', artist: 'Arijit Singh', album: 'Aashiqui 2', duration: 262, art_url: null, folder: 'bollywood', path: 'music/bollywood/Tum Hi Ho.mp3' },
+  { title: 'Kesariya', artist: 'Arijit Singh', album: 'Brahmastra', duration: 268, art_url: null, folder: 'bollywood', path: 'music/bollywood/Kesariya.mp3' },
+  { title: 'Rain Sounds', artist: '', album: '', duration: 600, art_url: null, folder: '', path: 'music/Rain Sounds.mp3' },
+]
+state.music.queue = LIBRARY
+const pad2 = (n) => String(n).padStart(2, '0')
+const localIso = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+
+function musicPayload() {
+  const m = state.music
+  const t = m.index >= 0 ? m.queue[m.index] : null
+  return {
+    state: m.state, source: m.source, title: t?.title ?? null, artist: t?.artist ?? null, album: t?.album ?? null,
+    art_url: t?.art_url ?? null, position: m.position, duration: t?.duration ?? null, volume: m.volume,
+    queue_length: m.queue.length, queue_index: m.index, library_count: LIBRARY.length,
+    spotify_connected: state.spotify.connected, spotify_configured: state.spotify.configured, device: null,
+    updated_at: now(), error: null,
+  }
+}
+function publishMusic() { broadcastEvent('data.music', musicPayload(), { retain: true }) }
+function musicPlay(query, source) {
+  if (source === 'spotify' && !state.spotify.connected) return { ok: false, reason: 'not_connected', detail: '', track: null, state: musicPayload() }
+  let tracks = LIBRARY
+  if (query) {
+    const q = String(query).toLowerCase()
+    tracks = LIBRARY.filter((t) => [t.title, t.artist, t.album, t.folder].some((f) => f && f.toLowerCase().includes(q)))
+  }
+  if (!tracks.length) return { ok: false, reason: 'not_found', detail: query, track: null, state: musicPayload() }
+  state.music = { ...state.music, queue: tracks, index: 0, position: 0, state: 'playing', source: source === 'spotify' ? 'spotify' : 'local' }
+  publishMusic()
+  return { ok: true, reason: '', detail: '', track: tracks[0], state: musicPayload() }
+}
+function musicSimple(action, value) {
+  const m = state.music
+  const fail = (reason) => ({ ok: false, reason, detail: '', track: null, state: musicPayload() })
+  if (action === 'pause') { if (m.state === 'playing') m.state = 'paused' }
+  else if (action === 'resume') { if (m.state === 'paused') m.state = 'playing'; else if (m.state === 'stopped') return musicPlay() }
+  else if (action === 'next') { if (m.index + 1 < m.queue.length) { m.index++; m.position = 0 } else return fail('end_of_queue') }
+  else if (action === 'previous') { if (m.index > 0) { m.index--; m.position = 0 } else return fail('start_of_queue') }
+  else if (action === 'stop') { m.state = 'stopped'; m.index = -1; m.position = 0 }
+  else if (action === 'volume') m.volume = Math.max(0, Math.min(100, Number(value ?? 50)))
+  else return fail('error')
+  publishMusic()
+  const t = m.index >= 0 ? m.queue[m.index] : null
+  return { ok: true, reason: '', detail: '', track: t, state: musicPayload() }
+}
+function nextFire(a) {
+  if (!a.enabled) return null
+  const [h, mi] = String(a.time).split(':').map(Number)
+  const n = new Date()
+  for (let off = 0; off < 8; off++) {
+    const d = new Date(n)
+    d.setDate(n.getDate() + off)
+    d.setHours(h, mi, 0, 0)
+    if (d <= n) continue
+    if (!a.days || !a.days.length || a.days.includes(DAYS[(d.getDay() + 6) % 7])) return localIso(d)
+  }
+  return null
+}
+function alarmsPayload() {
+  const t = now()
+  return {
+    alarms: state.alarms.map((a) => ({ ...a, next_fire: nextFire(a) })),
+    timers: state.timers.map((x) => ({ ...x, remaining: Math.max(0, Math.round(x.ends_at - t)) })),
+    ringing: state.ringing, snoozed: state.snoozed, updated_at: t,
+  }
+}
+function publishAlarms() { broadcastEvent('data.alarms', alarmsPayload(), { retain: true }) }
+function ring(kind, id, label, time) {
+  state.ringing = { kind, id, label: label || '', time: time || null, since: now() }
+  broadcastEvent('alarm.ring', state.ringing)
+  publishAlarms()
+}
+function dismiss() {
+  const r = state.ringing
+  state.ringing = null
+  if (r) broadcastEvent('alarm.dismissed', { kind: r.kind, id: r.id })
+  publishAlarms()
+  return r
+}
+function snooze(minutes) {
+  const r = state.ringing
+  if (!r) return null
+  const mins = Number(minutes) || 9
+  state.ringing = null
+  const until = new Date(Date.now() + mins * 60000)
+  state.snoozed.push({ kind: r.kind, label: r.label, until: localIso(until) })
+  broadcastEvent('alarm.snoozed', { kind: r.kind, id: r.id, until: until.toISOString() })
+  publishAlarms()
+  return { until: until.toISOString(), minutes: mins }
+}
+function handleCommand(msg) {
+  const a = msg.action
+  if (a === 'music_play') musicPlay(msg.query, msg.source)
+  else if (a === 'music_pause') musicSimple('pause')
+  else if (a === 'music_resume') musicSimple('resume')
+  else if (a === 'music_next') musicSimple('next')
+  else if (a === 'music_prev') musicSimple('previous')
+  else if (a === 'music_stop') musicSimple('stop')
+  else if (a === 'music_volume') musicSimple('volume', msg.volume)
+  else if (a === 'alarm_dismiss') dismiss()
+  else if (a === 'alarm_snooze') snooze(msg.minutes)
+  else if (a === 'timer_cancel') { state.timers = msg.id ? state.timers.filter((t) => t.id !== Number(msg.id)) : state.timers.slice(1); publishAlarms() }
+  else return false
+  return true
+}
+retained['data.music'] = musicPayload()
+retained['data.alarms'] = alarmsPayload()
 
 // ----------------------------------------------------------------------------- http
 const MIME = {
@@ -185,6 +308,47 @@ async function handleApi(req, res, url) {
     state.users = state.users.filter((u) => u.id !== Number(p.split('/').pop()))
     return json(res, 204)
   }
+  // ---- music
+  if (p === '/api/music' && m === 'GET') return json(res, 200, musicPayload())
+  if (p === '/api/music/library' && m === 'GET') return json(res, 200, LIBRARY)
+  if (p === '/api/music/play' && m === 'POST') return json(res, 200, musicPlay(body.query, body.source))
+  if (p === '/api/music/volume' && m === 'PUT') return json(res, 200, musicSimple('volume', body.volume))
+  if (p === '/api/music/spotify/auth' && m === 'GET') {
+    return json(res, 200, {
+      configured: state.spotify.configured, connected: state.spotify.connected,
+      url: state.spotify.configured && !state.spotify.connected ? 'https://accounts.spotify.com/authorize?client_id=mock' : null,
+      redirect_uri: `http://127.0.0.1:8765/api/music/spotify/callback`,
+    })
+  }
+  if (p === '/api/music/spotify/code' && m === 'POST') { state.spotify.connected = true; publishMusic(); return json(res, 200, { connected: true }) }
+  if (p === '/api/music/spotify' && m === 'DELETE') { state.spotify.connected = false; publishMusic(); return json(res, 200, { connected: false }) }
+  if (p.startsWith('/api/music/') && m === 'POST') return json(res, 200, musicSimple(p.split('/').pop()))
+  // ---- alarms + timers
+  if (p === '/api/alarms' && m === 'GET') return json(res, 200, alarmsPayload())
+  if (p === '/api/alarms' && m === 'POST') {
+    const a = { id: state.nextId++, time: String(body.time || '07:00'), label: body.label || null, days: Array.isArray(body.days) && body.days.length ? body.days : null, enabled: true, user_id: 0 }
+    state.alarms.push(a)
+    publishAlarms()
+    return json(res, 201, { ...a, next_fire: nextFire(a) })
+  }
+  if (p === '/api/alarms/dismiss' && m === 'POST') return json(res, 200, { dismissed: !!dismiss() })
+  if (p === '/api/alarms/snooze' && m === 'POST') { const r = snooze(body.minutes); return r ? json(res, 200, r) : json(res, 409, { detail: 'Nothing is ringing' }) }
+  if (p.startsWith('/api/alarms/') && (m === 'PATCH' || m === 'DELETE')) {
+    const id = Number(p.split('/').pop())
+    if (m === 'DELETE') { state.alarms = state.alarms.filter((a) => a.id !== id); publishAlarms(); return json(res, 200, { ok: true }) }
+    state.alarms = state.alarms.map((a) => (a.id === id ? { ...a, ...body } : a))
+    publishAlarms()
+    const a = state.alarms.find((x) => x.id === id)
+    return a ? json(res, 200, { ...a, next_fire: nextFire(a) }) : json(res, 404, { detail: 'No such alarm' })
+  }
+  if (p === '/api/timers' && m === 'POST') {
+    const seconds = Math.max(1, Number(body.seconds) || 60)
+    const t = { id: state.nextId++, label: body.label || '', duration: seconds, ends_at: now() + seconds, ends_at_iso: localIso(new Date(Date.now() + seconds * 1000)) }
+    state.timers.push(t)
+    publishAlarms()
+    return json(res, 201, { ...t, remaining: seconds })
+  }
+  if (p.startsWith('/api/timers/') && m === 'DELETE') { state.timers = state.timers.filter((t) => t.id !== Number(p.split('/').pop())); publishAlarms(); return json(res, 200, { ok: true }) }
   if (p === '/api/say' && m === 'POST') {
     runVoiceCycle(String(body.text || ''))
     return json(res, 202, { queued: true })
@@ -198,6 +362,7 @@ async function handleMock(req, res, url) {
     return json(res, 200, {
       layoutSaves: state.layoutSaves, lastLayoutSave: state.lastLayoutSave, layout: state.layout,
       devices: state.devices.length, notes: state.notes.length, clients: wss.clients.size,
+      commands: state.commands, music: musicPayload(), alarms: { count: state.alarms.length, timers: state.timers.length, ringing: !!state.ringing },
     })
   }
   if (p === '/__mock/auto' && req.method === 'POST') {
@@ -217,6 +382,29 @@ async function handleMock(req, res, url) {
   if (p === '/__mock/identity' && req.method === 'POST') {
     const body = await readBody(req)
     broadcastEvent('vision.identity', { user_id: 1, name: body.name || 'Hidayat', confidence: 0.91 })
+    return json(res, 200, { ok: true })
+  }
+  if (p === '/__mock/gesture' && req.method === 'POST') {
+    broadcastEvent('vision.gesture', await readBody(req))
+    return json(res, 200, { ok: true })
+  }
+  if (p === '/__mock/cursor' && req.method === 'POST') {
+    const b = await readBody(req)
+    if (b.pause !== undefined) cursorPaused = !!b.pause
+    if (b.x != null) broadcastEvent('vision.cursor', { x: b.x, y: b.y })
+    return json(res, 200, { ok: true })
+  }
+  if (p === '/__mock/ring' && req.method === 'POST') {
+    const b = await readBody(req)
+    ring(b.kind || 'timer', b.id || 99, b.label ?? 'Tea', b.time || (b.kind === 'alarm' ? '07:00' : null))
+    return json(res, 200, { ok: true })
+  }
+  if (p === '/__mock/timer' && req.method === 'POST') {
+    const b = await readBody(req)
+    const seconds = Number(b.seconds) || 25
+    if (state.timers[0]) { state.timers[0].ends_at = now() + seconds; state.timers[0].duration = seconds }
+    else state.timers.push({ id: 1, label: 'Tea', duration: seconds, ends_at: now() + seconds, ends_at_iso: '' })
+    publishAlarms()
     return json(res, 200, { ok: true })
   }
   if (p === '/__mock/command' && req.method === 'POST') {
@@ -300,10 +488,12 @@ wss.on('connection', (ws, req) => {
         break
       }
       case 'command':
+        state.commands.push(msg.action)
         if (msg.action === 'set_theme' && msg.theme) {
           state.settings.theme = msg.theme
           broadcast({ type: 'settings', settings: state.settings })
         } else {
+          handleCommand(msg)
           broadcastEvent('ui.command', msg)
         }
         break
@@ -393,6 +583,26 @@ async function runVoiceCycle(text, lang) {
   broadcastEvent('voice.state', { state: 'idle' }, { retain: true })
   voiceBusy = false
 }
+
+// music progress, timers ringing, auto-dismiss after 20 s (mirrors the engine's ring timeout)
+setInterval(() => {
+  const m = state.music
+  if (m.state === 'playing' && m.index >= 0) {
+    m.position += 1
+    const t = m.queue[m.index]
+    if (t && m.position >= t.duration) {
+      if (m.index + 1 < m.queue.length) { m.index++; m.position = 0 } else { m.state = 'stopped'; m.index = -1; m.position = 0 }
+      publishMusic()
+    } else if (m.position % 5 === 0) publishMusic()
+  }
+  if (state.ringing) {
+    if (now() - state.ringing.since > 20) dismiss()
+  } else {
+    const t = now()
+    const due = state.timers.find((x) => x.ends_at <= t)
+    if (due) { state.timers = state.timers.filter((x) => x !== due); ring('timer', due.id, due.label, null) }
+  }
+}, 1000)
 
 setInterval(() => { if (wss.clients.size && state.auto.drag) void runDrag('notes', -0.25, 0.1) }, 15000)
 setInterval(() => { if (wss.clients.size && state.auto.voice) void runVoiceCycle() }, 20000)

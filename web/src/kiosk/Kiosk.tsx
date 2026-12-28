@@ -9,6 +9,7 @@ import { VirtualCursor } from './VirtualCursor'
 import { AssistantOverlay } from './AssistantOverlay'
 import { GreetingBanner } from './GreetingBanner'
 import { PairingCard } from './PairingCard'
+import { RingingOverlay } from './RingingOverlay'
 import { Toasts } from './Toasts'
 import { StatusChip } from './StatusChip'
 import { ClockWidget } from './widgets/ClockWidget'
@@ -17,6 +18,8 @@ import { NewsWidget } from './widgets/NewsWidget'
 import { CalendarWidget } from './widgets/CalendarWidget'
 import { NotesWidget } from './widgets/NotesWidget'
 import { MotivationWidget } from './widgets/MotivationWidget'
+import { MusicWidget } from './widgets/MusicWidget'
+import { AlarmsWidget } from './widgets/AlarmsWidget'
 
 const WIDGETS: Record<string, ComponentType> = {
   clock: ClockWidget,
@@ -25,6 +28,8 @@ const WIDGETS: Record<string, ComponentType> = {
   calendar: CalendarWidget,
   notes: NotesWidget,
   motivation: MotivationWidget,
+  music: MusicWidget,
+  alarms: AlarmsWidget,
 }
 
 export function Kiosk() {
@@ -42,10 +47,13 @@ export function Kiosk() {
     document.body.classList.toggle('kiosk', kiosk)
   }, [kiosk])
 
+  const features = config?.features
   const enabled = (config?.ui.widgets?.length ? config.ui.widgets : WIDGET_NAMES).filter((n) => WIDGETS[n])
   const visibleWidgets = enabled.filter((name) => {
     if (layout[name]?.visible === false) return false
     if (name === 'motivation' && config?.ui.show_motivation === false) return false
+    if (name === 'music' && features && features.music === false) return false
+    if (name === 'alarms' && features && features.alarms === false) return false
     return true
   })
 
@@ -68,6 +76,7 @@ export function Kiosk() {
       </div>
       <AssistantOverlay />
       <PairingCard />
+      <RingingOverlay />
       <Toasts />
       <VirtualCursor />
       <GestureController />

@@ -5,6 +5,7 @@ import { WIDGET_NAMES, type Layout, type Settings } from '../../lib/types'
 import { DEFAULT_LAYOUT } from '../../lib/utils'
 import { useMirror } from '../../store'
 import { Button, Card, ErrorText, SectionTitle, Spinner, Toggle } from '../ui'
+import { ProfilesTab } from './ProfilesTab'
 
 const THEMES: { key: string; label: string; swatch: string }[] = [
   { key: 'aurora', label: 'Aurora', swatch: 'linear-gradient(120deg,#5eead4,#818cf8)' },
@@ -26,6 +27,8 @@ const WIDGET_LABELS: Record<string, string> = {
   calendar: 'Calendar',
   notes: 'Notes',
   motivation: 'Motivation line',
+  music: 'Now playing',
+  alarms: 'Alarms & timers',
 }
 
 export function MirrorTab() {
@@ -186,6 +189,8 @@ export function MirrorTab() {
         </div>
         <ErrorText>{error}</ErrorText>
       </Card>
+
+      <ProfilesTab />
     </div>
   )
 }

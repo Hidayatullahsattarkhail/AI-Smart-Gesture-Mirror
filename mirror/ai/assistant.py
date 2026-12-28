@@ -424,7 +424,8 @@ class Assistant:
 
         def fail(result, q: str = "") -> Reply:
             key = result.reason if result.reason in msgs else "error"
-            return Reply(msgs[key].format(q=q or "that"), "♪ ✕", lang, actions=focus)
+            message = msgs[key].format(q=q or "that")
+            return Reply(message, message, lang, actions=focus)
 
         def label(track) -> str:
             if not track:

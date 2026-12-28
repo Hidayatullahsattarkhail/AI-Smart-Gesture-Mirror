@@ -1,23 +1,26 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { CalendarDays, Home, LayoutGrid, StickyNote, Users } from 'lucide-react'
+import { AlarmClock, CalendarDays, Home, LayoutGrid, Music, StickyNote } from 'lucide-react'
 import { useEffect, useState, type ComponentType } from 'react'
 import { getToken, setUnauthorizedHandler } from '../lib/api'
 import { useMirror } from '../store'
 import { PairScreen } from './PairScreen'
 import { HomeTab } from './tabs/HomeTab'
+import { MusicTab } from './tabs/MusicTab'
+import { AlarmsTab } from './tabs/AlarmsTab'
 import { NotesTab } from './tabs/NotesTab'
 import { EventsTab } from './tabs/EventsTab'
 import { MirrorTab } from './tabs/MirrorTab'
-import { ProfilesTab } from './tabs/ProfilesTab'
 
-type TabKey = 'home' | 'notes' | 'events' | 'mirror' | 'profiles'
+type TabKey = 'home' | 'music' | 'alarms' | 'notes' | 'events' | 'mirror'
 
+// Profiles live at the bottom of the Mirror tab to keep the bar to six items.
 const TABS: { key: TabKey; label: string; icon: ComponentType<{ className?: string }>; view: ComponentType }[] = [
   { key: 'home', label: 'Home', icon: Home, view: HomeTab },
+  { key: 'music', label: 'Music', icon: Music, view: MusicTab },
+  { key: 'alarms', label: 'Alarms', icon: AlarmClock, view: AlarmsTab },
   { key: 'notes', label: 'Notes', icon: StickyNote, view: NotesTab },
   { key: 'events', label: 'Events', icon: CalendarDays, view: EventsTab },
   { key: 'mirror', label: 'Mirror', icon: LayoutGrid, view: MirrorTab },
-  { key: 'profiles', label: 'Profiles', icon: Users, view: ProfilesTab },
 ]
 
 export function Companion() {
@@ -26,6 +29,7 @@ export function Companion() {
   const connect = useMirror((s) => s.connect)
   const connection = useMirror((s) => s.connection)
   const appName = useMirror((s) => s.config?.app_name ?? 'Smart Mirror')
+  const ringing = useMirror((s) => s.alarms?.ringing ?? null)
 
   useEffect(() => {
     setUnauthorizedHandler(() => setTokenState(null))
@@ -81,7 +85,7 @@ export function Companion() {
       </main>
 
       <nav
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-md justify-around px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-2"
+        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-md justify-around px-1 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-2"
         style={{
           background: 'rgba(5,6,10,0.85)',
           backdropFilter: 'blur(18px)',
@@ -90,15 +94,22 @@ export function Companion() {
       >
         {TABS.map(({ key, label, icon: Icon }) => {
           const on = key === tab
+          const badge = key === 'alarms' && ringing
           return (
             <button
               key={key}
               onClick={() => setTab(key)}
-              className="flex flex-1 flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] transition"
+              className="relative flex flex-1 flex-col items-center gap-1 rounded-xl py-1.5 text-[10px] transition"
               style={{ color: on ? 'var(--accent)' : 'var(--faint)' }}
             >
               <Icon className="h-5 w-5" />
               {label}
+              {badge && (
+                <span
+                  className="absolute right-3 top-1 h-2 w-2 rounded-full"
+                  style={{ background: 'var(--danger)', boxShadow: '0 0 8px var(--danger)' }}
+                />
+              )}
             </button>
           )
         })}

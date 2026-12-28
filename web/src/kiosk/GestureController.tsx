@@ -10,7 +10,25 @@ interface Grab {
   moved: boolean
 }
 
-/** Headless: turns vision.gesture events into widget drags using DOM hit-testing. */
+/** Top-most clickable element (button or [data-gesture-click]) under a screen point. */
+function clickableAt(px: number, py: number): HTMLElement | null {
+  for (const el of document.elementsFromPoint(px, py)) {
+    const hit = (el as HTMLElement).closest<HTMLElement>('button, [data-gesture-click]')
+    if (hit) return hit
+  }
+  return null
+}
+
+/** A widget whose body opts into taps (data-gesture-click on its root) reacts to a pinch-click anywhere on the card. */
+function widgetTapTarget(px: number, py: number): HTMLElement | null {
+  for (const el of document.elementsFromPoint(px, py)) {
+    const frame = (el as HTMLElement).closest<HTMLElement>('[data-widget]')
+    if (frame) return frame.querySelector<HTMLElement>(':scope > .widget-body > [data-gesture-click]')
+  }
+  return null
+}
+
+/** Headless: turns vision.gesture events into widget drags and clicks using DOM hit-testing. */
 export function GestureController() {
   const grab = useRef<Grab | null>(null)
 
@@ -54,14 +72,24 @@ export function GestureController() {
         const cur = grab.current
         grab.current = null
         store.setDragging(null)
+        if (g.type === 'click' && !cur?.moved) {
+          // Pinch-release without movement: press whatever is under the cursor (overlay buttons,
+          // the music card…), otherwise just highlight the widget.
+          const target = clickableAt(px, py) ?? widgetTapTarget(px, py)
+          if (target) {
+            target.click()
+            return
+          }
+        }
         if (!cur) return
         if (cur.moved) store.saveWidgetRect(cur.widget)
         else useMirror.setState({ focus: { widget: cur.widget, at: Date.now() } })
         break
       }
       case 'swipe': {
-        if (g.direction === 'left') store.advanceNews(1)
-        else if (g.direction === 'right') store.advanceNews(-1)
+        const musicPlaying = store.music?.state === 'playing'
+        if (g.direction === 'left') musicPlaying ? store.command('music_next') : store.advanceNews(1)
+        else if (g.direction === 'right') musicPlaying ? store.command('music_prev') : store.advanceNews(-1)
         break
       }
       default:
