@@ -59,6 +59,12 @@ def match_intent(text: str) -> Intent | None:
             or t in ("notes", "my notes", "میرے نوٹس"):
         return Intent("notes_read")
 
+    # mirror, mirror: look at me
+    if has_word(t, "how do i look", "how am i looking", "what am i wearing", "rate my outfit", "my outfit", "do i look",
+                "what do you see", "describe me", "میں کیسا لگ رہا", "میں کیسی لگ رہی", "میرا لباس", "مجھے دیکھو",
+                "کیا دیکھ رہے ہو"):
+        return Intent("look")
+
     # alarms, timers, snooze
     alarm_intent = _match_alarm_timer(t)
     if alarm_intent:

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from mirror.server.hub import Client
@@ -65,6 +65,15 @@ class SettingsIn(BaseModel):
 
 class UserIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
+
+
+class UserPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    prefs: dict[str, Any] | None = None
+
+
+class EnrolIn(BaseModel):
+    samples: int = Field(default=5, ge=1, le=15)
 
 
 class SayIn(BaseModel):
@@ -266,7 +275,70 @@ def create_app(engine: Engine) -> FastAPI:
     @app.delete("/api/users/{user_id}", dependencies=[auth])
     async def users_delete(user_id: int) -> dict[str, Any]:
         store.delete_user(user_id)
+        if engine.vision is not None:
+            engine.vision.reload_faces()
         return {"ok": True}
+
+    @app.get("/api/users/{user_id}", dependencies=[auth])
+    async def users_get(user_id: int) -> dict[str, Any]:
+        user = store.get_user(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="No such user")
+        user["face_count"] = sum(1 for e in store.all_face_embeddings() if e[0] == user_id)
+        return user
+
+    @app.patch("/api/users/{user_id}", dependencies=[auth])
+    async def users_patch(user_id: int, body: UserPatch) -> dict[str, Any]:
+        user = store.get_user(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="No such user")
+        prefs = {**user.get("prefs", {}), **(body.prefs or {})}
+        store.update_user(user_id, name=body.name, prefs=prefs if body.prefs is not None else None)
+        if engine.vision is not None:
+            engine.vision.reload_faces()
+        return store.get_user(user_id)  # type: ignore[return-value]
+
+    # --------------------------------------------------------- face enrolment
+    @app.post("/api/users/{user_id}/faces", dependencies=[auth], status_code=202)
+    async def faces_enrol(user_id: int, body: EnrolIn | None = None) -> dict[str, Any]:
+        if not store.get_user(user_id):
+            raise HTTPException(status_code=404, detail="No such user")
+        if engine.vision is None or engine.vision.faces is None:
+            raise HTTPException(status_code=409, detail="Camera or face recognition is not running")
+        return engine.vision.start_enrolment(user_id, body.samples if body else 5)  # type: ignore[return-value]
+
+    @app.get("/api/users/{user_id}/faces", dependencies=[auth])
+    async def faces_status(user_id: int) -> dict[str, Any]:
+        status = engine.vision.enrol_status() if engine.vision is not None else None
+        count = sum(1 for e in store.all_face_embeddings() if e[0] == user_id)
+        return {"user_id": user_id, "face_count": count,
+                "enrolment": status if status and status.get("user_id") == user_id else None}
+
+    @app.delete("/api/users/{user_id}/faces", dependencies=[auth])
+    async def faces_clear(user_id: int) -> dict[str, Any]:
+        store.clear_face_embeddings(user_id)
+        if engine.vision is not None:
+            engine.vision.reload_faces()
+        return {"ok": True, "face_count": 0}
+
+    @app.get("/api/vision/snapshot.jpg", dependencies=[auth])
+    async def vision_snapshot():
+        if engine.vision is None:
+            raise HTTPException(status_code=404, detail="Camera is off")
+        data = await asyncio.to_thread(engine.vision.latest_jpeg)
+        if not data:
+            raise HTTPException(status_code=503, detail="No frame yet")
+        return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/vision/state", dependencies=[auth])
+    async def vision_state() -> dict[str, Any]:
+        v = engine.vision
+        faces = v.faces if v is not None else None
+        camera_open = bool(v is not None and (v.camera.cap is not None or v.camera.device is not None))
+        return {"camera": camera_open, "fps": v.fps if v else 0, "hands": bool(v and v.hands), "faces": faces is not None,
+                "present": bool(faces and faces.present), "face_count": faces.face_count if faces else 0,
+                "current_user_id": faces.current_user_id if faces else None,
+                "scores": faces.last_scores if faces else {}}
 
     # ------------------------------------------------------------ music
     def _music():

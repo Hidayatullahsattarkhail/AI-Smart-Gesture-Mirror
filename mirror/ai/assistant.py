@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -62,6 +63,8 @@ class Assistant:
         self.notes = notes
         self.music = music
         self.alarms = alarms
+        # Set by the engine when a camera is running: returns the latest frame as JPEG bytes (or None).
+        self.frame_provider: Callable[[], bytes | None] | None = None
         self.provider: LLMProvider | None = make_provider(settings.ai)
         self.persona = settings.ai.persona_name
         self.current_user_id = GUEST_USER_ID
@@ -84,7 +87,9 @@ class Assistant:
 
         try:
             intent = match_intent(text)
-            if intent:
+            if intent and intent.name == "look":
+                reply = await self._look(text, reply_lang)
+            elif intent:
                 reply = self._builtin(intent, text, reply_lang, user_id)
             else:
                 reply = await self._llm(text, spoken_lang, reply_lang, user_id)
@@ -111,6 +116,8 @@ class Assistant:
         name = intent.name
         now = datetime.now()
 
+        if name == "look":
+            return Reply("", "", lang, source="llm")  # placeholder, replaced in handle() by the async path
         if name.startswith("music_"):
             return self._music(intent, lang)
         if name in ("alarm_set", "alarm_list", "alarm_cancel", "timer_set", "timer_cancel", "timer_status", "snooze"):
@@ -241,6 +248,35 @@ class Assistant:
         extra = f" It feels like {feels}." if feels is not None and abs(feels - temp) >= 3 else ""
         return Reply(f"It is {temp} degrees in {city} with {cond.lower()}.{extra}",
                      f"{city}: {temp}{data['unit']}, {cond}", lang, actions=focus)
+
+    # ------------------------------------------------------------- vision
+    async def _look(self, text: str, lang: str) -> Reply:
+        ur = lang == "ur"
+        if self.frame_provider is None:
+            return Reply("میرا کیمرہ بند ہے، اس لیے میں آپ کو دیکھ نہیں سکتا۔" if ur else
+                         "My camera is off, so I can't see you right now.", "📷 off", lang)
+        if not self.llm_available:
+            return Reply("آپ کو دیکھنے کے لیے مجھے AI سروس چاہیے۔ config میں API key شامل کریں۔" if ur else
+                         "I need an AI provider to look at you. Add an API key in config.json.", "AI off", lang)
+        frame = await asyncio.to_thread(self.frame_provider)
+        if not frame:
+            return Reply("مجھے ابھی کیمرے سے تصویر نہیں مل رہی۔" if ur else "I can't get a picture from the camera right now.",
+                         "📷 ?", lang)
+        system = (f"You are {self.persona}, a kind, honest smart mirror. The image is the person standing in front of you, "
+                  "seen through the mirror's camera (it may be mirrored). Comment warmly and specifically on their outfit, "
+                  "colours, hair and overall look, and read their mood from their expression. One or two short sentences, "
+                  "spoken aloud. No lists, no markdown. If you cannot see a person, say so.")
+        system += " Reply in Urdu (Urdu script)." if ur else " Reply in English."
+        prompt = text or ("How do I look?" if not ur else "میں کیسا لگ رہا ہوں؟")
+        try:
+            answer = await asyncio.to_thread(self.provider.complete_with_image, prompt, system, frame)  # type: ignore[union-attr]
+        except NotImplementedError:
+            return Reply("یہ AI ماڈل تصویریں نہیں دیکھ سکتا۔" if ur else "This AI provider can't look at images.", "👁 ✕", lang)
+        except Exception as e:
+            log.warning("vision LLM failed: %s", e)
+            return Reply(self._t(lang, "llm_error"), "AI unavailable", lang, source="none")
+        answer = answer.strip() or self._t(lang, "unknown")
+        return Reply(answer, answer, lang, source="llm")
 
     # ------------------------------------------------------------------ LLM
     async def _llm(self, text: str, spoken_lang: str, reply_lang: str, user_id: int) -> Reply:

@@ -38,6 +38,7 @@ class Engine:
         self.store = store or Store(settings.data_dir / "mirror.db")
         self.started_at = time.time()
         self.current_user_id = GUEST_USER_ID
+        self._last_greeting: dict[int, float] = {}
 
         # services
         self.weather = WeatherService(settings, self.bus)
@@ -180,6 +181,24 @@ class Engine:
             self.hub.broadcast({"type": "layout", "user_id": user_id, "widgets": self.layout(user_id)})
             self.calendar.publish(user_id)
             self.notes.publish(user_id)
+            if self.alarms:
+                self.alarms.publish()
+            if user_id != GUEST_USER_ID and data.get("name"):
+                self._greet(user_id, data["name"])
+
+    def _greet(self, user_id: int, name: str) -> None:
+        """Say hello by name, at most once every 30 minutes per person."""
+        if not self.settings.faces.greet:
+            return
+        now = time.time()
+        if now - self._last_greeting.get(user_id, 0) < 1800:
+            return
+        self._last_greeting[user_id] = now
+        user = self.store.get_user(user_id) or {}
+        lang = (user.get("prefs") or {}).get("lang") or (
+            self.settings.app.language if self.settings.app.language != "auto" else "en")
+        from mirror.vision.faces import time_of_day_greeting
+        self.announce(time_of_day_greeting(name, lang), lang)
 
     # ------------------------------------------------------------ lifecycle
     async def run(self) -> None:
@@ -213,8 +232,10 @@ class Engine:
             return
         try:
             from mirror.vision.manager import VisionManager
-            self.vision = VisionManager(self.settings, self.bus, on_status=lambda ok: self.publish_status(camera=ok))
+            self.vision = VisionManager(self.settings, self.bus, on_status=lambda ok: self.publish_status(camera=ok),
+                                        store=self.store)
             self.vision.start()
+            self.assistant.frame_provider = self.vision.latest_jpeg
         except ImportError as e:
             log.warning("Vision pipeline unavailable: %s", e)
         except Exception:

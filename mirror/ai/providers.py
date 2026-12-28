@@ -6,6 +6,7 @@ thread. Each provider is optional: a missing SDK or key just disables it.
 
 from __future__ import annotations
 
+import base64
 import logging
 from typing import Any
 
@@ -39,6 +40,10 @@ class LLMProvider:
     def complete(self, messages: list[Message], system: str) -> str:
         raise NotImplementedError
 
+    def complete_with_image(self, prompt: str, system: str, image_jpeg: bytes) -> str:
+        """Describe/answer about a camera frame. Providers without vision raise NotImplementedError."""
+        raise NotImplementedError
+
 
 class OpenAIProvider(LLMProvider):
     name = "openai"
@@ -64,6 +69,19 @@ class OpenAIProvider(LLMProvider):
             messages=[{"role": "system", "content": system}, *messages],
             max_tokens=self.cfg.max_tokens,
             temperature=self.cfg.temperature,
+        )
+        return (r.choices[0].message.content or "").strip()
+
+    def complete_with_image(self, prompt: str, system: str, image_jpeg: bytes) -> str:
+        b64 = base64.b64encode(image_jpeg).decode()
+        r = self.client.chat.completions.create(  # type: ignore[union-attr]
+            model=self.model,
+            messages=[{"role": "system", "content": system},
+                      {"role": "user", "content": [
+                          {"type": "text", "text": prompt},
+                          {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "low"}},
+                      ]}],
+            max_tokens=self.cfg.max_tokens, temperature=self.cfg.temperature,
         )
         return (r.choices[0].message.content or "").strip()
 
@@ -101,6 +119,16 @@ class GoogleProvider(LLMProvider):
         )
         return (r.text or "").strip()
 
+    def complete_with_image(self, prompt: str, system: str, image_jpeg: bytes) -> str:
+        from google.genai import types
+        r = self.client.models.generate_content(  # type: ignore[union-attr]
+            model=self.model,
+            contents=[types.Part.from_bytes(data=image_jpeg, mime_type="image/jpeg"), prompt],
+            config=types.GenerateContentConfig(system_instruction=system, max_output_tokens=self.cfg.max_tokens,
+                                               temperature=self.cfg.temperature),
+        )
+        return (r.text or "").strip()
+
 
 class AnthropicProvider(LLMProvider):
     name = "anthropic"
@@ -130,6 +158,17 @@ class AnthropicProvider(LLMProvider):
         )
         return "".join(block.text for block in r.content if getattr(block, "type", "") == "text").strip()
 
+    def complete_with_image(self, prompt: str, system: str, image_jpeg: bytes) -> str:
+        b64 = base64.b64encode(image_jpeg).decode()
+        r = self.client.messages.create(  # type: ignore[union-attr]
+            model=self.model, system=system, max_tokens=self.cfg.max_tokens, temperature=self.cfg.temperature,
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}},
+                {"type": "text", "text": prompt},
+            ]}],
+        )
+        return "".join(block.text for block in r.content if getattr(block, "type", "") == "text").strip()
+
 
 class OllamaProvider(LLMProvider):
     name = "ollama"
@@ -152,6 +191,18 @@ class OllamaProvider(LLMProvider):
             return (r.json().get("message", {}).get("content") or "").strip()
         except httpx.HTTPError as e:
             raise RuntimeError(f"Ollama is not reachable at {self.cfg.api_url}: {e}") from e
+
+    def complete_with_image(self, prompt: str, system: str, image_jpeg: bytes) -> str:
+        # Needs a vision model such as llava or llama3.2-vision.
+        url = self.cfg.api_url.rstrip("/") + "/api/chat"
+        payload = {"model": self.model, "stream": False,
+                   "messages": [{"role": "system", "content": system},
+                                {"role": "user", "content": prompt,
+                                 "images": [base64.b64encode(image_jpeg).decode()]}],
+                   "options": {"temperature": self.cfg.temperature, "num_predict": self.cfg.max_tokens}}
+        r = httpx.post(url, json=payload, timeout=120)
+        r.raise_for_status()
+        return (r.json().get("message", {}).get("content") or "").strip()
 
 
 PROVIDERS: dict[str, type[LLMProvider]] = {
