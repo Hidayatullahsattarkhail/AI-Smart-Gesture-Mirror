@@ -14,6 +14,7 @@ from mirror.ai.assistant import Assistant, Reply
 from mirror.core.bus import EventBus
 from mirror.core.config import Settings
 from mirror.core.store import GUEST_USER_ID, Store
+from mirror.fitness.coach import FitnessService
 from mirror.server.hub import Hub
 from mirror.server.launcher import open_kiosk
 from mirror.server.pairing import PairingManager
@@ -48,8 +49,11 @@ class Engine:
         self.music = MusicService(settings, self.bus) if settings.music.enabled else None
         self.alarms = (AlarmService(settings, self.bus, self.store, on_announce=self.announce, speaker=Speaker())
                        if settings.alarms.enabled else None)
+        self.fitness = (FitnessService(settings, self.bus, self.store, on_announce=self.announce)
+                        if settings.fitness.enabled else None)
         self.assistant = Assistant(settings, self.bus, self.store, weather=self.weather, news=self.news,
-                                   calendar=self.calendar, notes=self.notes, music=self.music, alarms=self.alarms)
+                                   calendar=self.calendar, notes=self.notes, music=self.music, alarms=self.alarms,
+                                   fitness=self.fitness)
 
         # server pieces
         self.hub = Hub(self.bus)
@@ -74,6 +78,8 @@ class Engine:
         self.calendar.publish()
         if self.alarms:
             self.alarms.publish()
+        if self.fitness:
+            self.fitness.publish(force=True)
         self.bus.publish("ui.settings", self.ui_settings(), retain=True)
         self.bus.publish("voice.state", {"state": "idle" if self.enable_voice else "disabled", "lang": "en"},
                          retain=True)
@@ -133,6 +139,7 @@ class Engine:
             "paired_devices": self.pairing.paired_count(),
             "music": self.music is not None,
             "alarms": self.alarms is not None,
+            "fitness": self.fitness is not None,
             "spotify": bool(self.music and self.music.spotify.connected),
             "user": {"id": self.current_user_id, "name": self.assistant.current_user_name},
         }
@@ -157,8 +164,11 @@ class Engine:
 
     def _on_reply(self, event: Any) -> None:
         lang = (event.data or {}).get("lang")
-        if self.alarms and lang in ("en", "ur") and (event.data or {}).get("source") != "system":
-            self.alarms.lang = lang
+        if lang in ("en", "ur") and (event.data or {}).get("source") != "system":
+            if self.alarms:
+                self.alarms.lang = lang
+            if self.fitness and not self.fitness.active:
+                self.fitness.lang = lang
 
     async def handle_text(self, text: str, *, lang: str | None = None, source: str = "companion") -> Reply:
         return await self.assistant.handle(text, lang=lang, source=source)
@@ -246,7 +256,7 @@ class Engine:
         try:
             from mirror.vision.manager import VisionManager
             self.vision = VisionManager(self.settings, self.bus, on_status=lambda ok: self.publish_status(camera=ok),
-                                        store=self.store)
+                                        store=self.store, fitness=self.fitness)
             self.vision.start()
             self.assistant.frame_provider = self.vision.latest_jpeg
         except ImportError as e:

@@ -86,7 +86,8 @@ class FaceRecognizer:
 
     # --------------------------------------------------------------- per frame
     def process(self, frame_bgr: np.ndarray, t: float | None = None) -> None:
-        t = t or time.time()
+        if t is None:
+            t = time.time()
         h, w = frame_bgr.shape[:2]
         if (w, h) != self.input_size:
             self.input_size = (w, h)

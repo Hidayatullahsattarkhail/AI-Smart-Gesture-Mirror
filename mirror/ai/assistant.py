@@ -25,6 +25,7 @@ from mirror.core.config import Settings
 from mirror.core.store import GUEST_USER_ID, Store
 
 if TYPE_CHECKING:
+    from mirror.fitness.coach import FitnessService
     from mirror.services import AlarmService, CalendarService, MusicService, NewsService, NotesService, WeatherService
 
 log = logging.getLogger(__name__)
@@ -54,7 +55,8 @@ class Assistant:
     def __init__(self, settings: Settings, bus: EventBus, store: Store, *,
                  weather: WeatherService | None = None, news: NewsService | None = None,
                  calendar: CalendarService | None = None, notes: NotesService | None = None,
-                 music: MusicService | None = None, alarms: AlarmService | None = None) -> None:
+                 music: MusicService | None = None, alarms: AlarmService | None = None,
+                 fitness: FitnessService | None = None) -> None:
         self.settings = settings
         self.bus = bus
         self.store = store
@@ -64,6 +66,7 @@ class Assistant:
         self.notes = notes
         self.music = music
         self.alarms = alarms
+        self.fitness = fitness
         # Set by the engine when a camera is running: returns the latest frame as JPEG bytes (or None).
         self.frame_provider: Callable[[], bytes | None] | None = None
         self.provider: LLMProvider | None = make_provider(settings.ai)
@@ -126,6 +129,8 @@ class Assistant:
 
         if name == "look":
             return Reply("", "", lang, source="llm")  # placeholder, replaced in handle() by the async path
+        if name.startswith("workout_"):
+            return self._fitness(intent, lang, user_id)
         if name.startswith("music_"):
             return self._music(intent, lang)
         if name in ("alarm_set", "alarm_list", "alarm_cancel", "timer_set", "timer_cancel", "timer_status", "snooze"):
@@ -429,6 +434,45 @@ class Assistant:
             spoken = f"یہ {track.title} ہے۔" if lang == "ur" else f"This is {what}."
             return Reply(spoken, f"♪ {track.label()}", lang, actions=focus)
         return Reply(msgs["error"], "♪", lang)
+
+    # -------------------------------------------------------------- fitness
+    def _fitness(self, intent: Intent, lang: str, user_id: int) -> Reply:
+        focus = [{"action": "focus_widget", "widget": "fitness"}, {"action": "show_overlay", "overlay": "fitness"}]
+        ur = lang == "ur"
+        if not self.fitness:
+            return Reply("فٹنس کوچ بند ہے۔" if ur else "The fitness coach is turned off in the settings.", "Fitness off", lang)
+        name = intent.name
+        if name == "workout_start":
+            key = intent.slots.get("exercise")
+            if not key:
+                return Reply("کون سی ورزش؟ اسکواٹس، پش اپس، کرلز یا پلینک؟" if ur else
+                             "Which exercise? Squats, push-ups, curls, lunges, jumping jacks or plank?", "Which exercise?",
+                             lang, actions=focus)
+            target = int(intent.slots["target"]) if intent.slots.get("target") else None
+            state = self.fitness.start(key, target, user_id=user_id, lang=lang)
+            ex_name = state["exercise_name_ur"] if ur else state["exercise_name"]
+            if state["kind"] == "hold":
+                spoken = "پلینک شروع! میں وقت گنوں گا۔" if ur else "Plank time! Get into position, I'll keep the clock."
+            elif target:
+                spoken = f"{ex_name}، {target} بار۔ شروع کریں، میں گنوں گا!" if ur else \
+                    f"{target} {ex_name}. Get set, I'll count!"
+            else:
+                spoken = f"{ex_name} شروع! میں گنوں گا۔" if ur else f"Let's do {ex_name}. I'll count. Say stop when you're done."
+            return Reply(spoken, f"🏋 {state['exercise_name']}", lang, actions=focus)
+        if name == "workout_stop":
+            result = self.fitness.stop(announce=False)
+            if not result:
+                return Reply("کوئی ورزش نہیں چل رہی۔" if ur else "No workout is running.", "—", lang)
+            return Reply(result["summary"], f"✅ {result['reps']} {self.fitness.exercise.name if self.fitness.exercise else ''}",
+                         lang, actions=[{"action": "hide_overlay", "overlay": "fitness"}])
+        if name == "workout_status":
+            st = self.fitness.payload()
+            if not st["active"]:
+                return Reply("کوئی ورزش نہیں چل رہی۔" if ur else "No workout is running.", "—", lang)
+            n = st["hold_seconds"] if st["kind"] == "hold" else st["reps"]
+            unit = ("سیکنڈ" if ur else "seconds") if st["kind"] == "hold" else (st["exercise_name_ur"] if ur else st["exercise_name"])
+            return Reply(f"ابھی تک {n} {unit}۔" if ur else f"{n} {unit} so far. Keep going!", f"{n} {unit}", lang, actions=focus)
+        return Reply(self._t(lang, "unknown"), "?", lang)
 
     # --------------------------------------------------------------- alarms
     def _alarm(self, intent: Intent, text: str, lang: str, user_id: int) -> Reply:

@@ -121,6 +121,12 @@ class SnoozeIn(BaseModel):
     minutes: int | None = Field(default=None, ge=1, le=120)
 
 
+class WorkoutIn(BaseModel):
+    exercise: str
+    target: int | None = Field(default=None, ge=1, le=500)
+    lang: str | None = None
+
+
 # ------------------------------------------------------------------ factory
 def create_app(engine: Engine) -> FastAPI:
     app = FastAPI(title=engine.settings.app.name, version=engine.version, docs_url="/api/docs",
@@ -476,6 +482,33 @@ def create_app(engine: Engine) -> FastAPI:
     async def timers_delete(timer_id: int) -> dict[str, Any]:
         return {"ok": _alarms().cancel_timer(timer_id) is not None}
 
+    # ---------------------------------------------------------- fitness
+    def _fitness():
+        if engine.fitness is None:
+            raise HTTPException(status_code=404, detail="Fitness coach is disabled")
+        return engine.fitness
+
+    @app.get("/api/fitness", dependencies=[auth])
+    async def fitness_state() -> dict[str, Any]:
+        return _fitness().payload()
+
+    @app.post("/api/fitness/start", dependencies=[auth])
+    async def fitness_start(body: WorkoutIn) -> dict[str, Any]:
+        try:
+            return _fitness().start(body.exercise, body.target, user_id=engine.current_user_id,
+                                    lang=body.lang or engine.ui_settings().get("language", "en").replace("auto", "en"))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.post("/api/fitness/stop", dependencies=[auth])
+    async def fitness_stop() -> dict[str, Any]:
+        result = _fitness().stop()
+        return result or {"active": False}
+
+    @app.get("/api/fitness/history", dependencies=[auth])
+    async def fitness_history() -> list[dict[str, Any]]:
+        return _fitness().history(engine.current_user_id)
+
     # -------------------------------------------------------------- say
     @app.post("/api/say", dependencies=[auth])
     async def say(body: SayIn) -> dict[str, Any]:
@@ -527,6 +560,14 @@ def create_app(engine: Engine) -> FastAPI:
             engine.alarms.snooze(int(msg["minutes"]) if msg.get("minutes") else None)
         elif action == "timer_cancel" and engine.alarms is not None:
             engine.alarms.cancel_timer(int(msg["id"]) if msg.get("id") else None)
+        elif action == "workout_start" and engine.fitness is not None and msg.get("exercise"):
+            try:
+                engine.fitness.start(str(msg["exercise"]), int(msg["target"]) if msg.get("target") else None,
+                                     user_id=client.user_id, lang=str(msg.get("lang") or "en"))
+            except ValueError as e:
+                client.push({"type": "error", "message": str(e)})
+        elif action == "workout_stop" and engine.fitness is not None:
+            engine.fitness.stop()
         engine.bus.publish("ui.command", data)
 
     async def on_say(client: Client, msg: dict[str, Any]) -> None:

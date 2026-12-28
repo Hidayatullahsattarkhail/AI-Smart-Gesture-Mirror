@@ -65,6 +65,11 @@ def match_intent(text: str) -> Intent | None:
                 "کیا دیکھ رہے ہو"):
         return Intent("look")
 
+    # fitness
+    fitness_intent = _match_fitness(t)
+    if fitness_intent:
+        return fitness_intent
+
     # alarms, timers, snooze
     alarm_intent = _match_alarm_timer(t)
     if alarm_intent:
@@ -188,6 +193,28 @@ def _match_music(t: str) -> Intent | None:
         if source:
             slots["source"] = source
         return Intent("music_play", slots)
+    return None
+
+
+# -------------------------------------------------------------------- fitness
+def _match_fitness(t: str) -> Intent | None:
+    from mirror.fitness.exercises import find_exercise
+    ex = find_exercise(t)
+    workout_words = has_word(t, "workout", "work out", "exercise", "training", "ورزش", "ایکسرسائز", "ٹریننگ")
+    if has_word(t, "stop", "end", "finish", "done", "cancel", "بند", "ختم", "بس") and (workout_words or ex or
+                                                                                        has_word(t, "counting", "گننا")):
+        return Intent("workout_stop")
+    if (workout_words or ex) and has_word(t, "how many", "count so far", "my reps", "how am i doing", "کتنے", "کتنی"):
+        return Intent("workout_status")
+    if ex and has_word(t, "start", "begin", "count", "let's do", "lets do", "do", "time", "track", "شروع", "گنو",
+                       "کرتے ہیں", "کراؤ"):
+        m = re.search(r"(\d{1,3})\s*(reps?|times|بار|دفعہ)?", t)
+        slots = {"exercise": ex.key}
+        if m and not re.search(r"\d{1,2}:\d{2}", t):
+            slots["target"] = m.group(1)
+        return Intent("workout_start", slots)
+    if workout_words and has_word(t, "start", "begin", "let's", "lets", "شروع", "کرتے ہیں"):
+        return Intent("workout_start", {"exercise": ex.key} if ex else {})
     return None
 
 

@@ -24,10 +24,11 @@ log = logging.getLogger(__name__)
 
 class VisionManager:
     def __init__(self, settings: Settings, bus: EventBus, on_status: Callable[[bool], None] | None = None,
-                 store: Store | None = None) -> None:
+                 store: Store | None = None, fitness: Any | None = None) -> None:
         self.settings = settings
         self.bus = bus
         self.store = store
+        self.fitness = fitness
         self.on_status = on_status or (lambda ok: None)
         self.camera = Camera(settings.camera)
         self.hands = None
@@ -60,6 +61,17 @@ class VisionManager:
     def reload_faces(self) -> None:
         if self.faces is not None:
             self.faces.reload()
+
+    def _pose_wanted(self, frame_no: int) -> bool:
+        """Pose runs every frame during a workout, otherwise occasionally for posture checks."""
+        if self.fitness is None:
+            return False
+        if self.fitness.active:
+            return True
+        cfg = self.settings.fitness
+        if not cfg.posture_alerts or frame_no % cfg.posture_every_n_frames:
+            return False
+        return bool(self.faces is None or self.faces.present)
 
     def start(self) -> None:
         if self._running:
@@ -101,6 +113,14 @@ class VisionManager:
                 log.info("Face recognition ready")
             except Exception:
                 log.exception("Face recognition unavailable")
+        if self.settings.fitness.enabled and self.fitness is not None:
+            try:
+                from mirror.vision.pose import PoseTracker
+                path = ensure_model(self.settings.models_dir, self.settings.fitness.pose_model)
+                self.pose = PoseTracker(path, self.fitness.on_pose)
+                log.info("Pose tracking ready")
+            except Exception:
+                log.exception("Pose tracking unavailable")
         return True
 
     def _run(self) -> None:
@@ -133,6 +153,13 @@ class VisionManager:
                 except Exception:
                     log.exception("Hand tracking error")
                     self.hands = None
+
+            if self.pose is not None and self._pose_wanted(frames):
+                try:
+                    self.pose.process(rgb, ts_ms, time.time())
+                except Exception:
+                    log.exception("Pose tracking error")
+                    self.pose = None
 
             if self.faces is not None and frames % self.faces_every_n == 0:
                 try:

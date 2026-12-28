@@ -147,6 +147,14 @@ class BriefingConfig(BaseModel):
 class FitnessConfig(BaseModel):
     enabled: bool = True
     pose_model: str = "pose_landmarker_lite.task"
+    # Gentle posture reminders while you stand at the mirror (outside workouts).
+    posture_alerts: bool = True
+    posture_alert_after_s: float = 45.0
+    posture_cooldown_s: float = 600.0
+    posture_every_n_frames: int = 15
+    # Say every Nth rep out loud (the first three are always counted).
+    count_every: int = 5
+    publish_pose_when_idle: bool = False
 
 
 class SpotifyConfig(BaseModel):
