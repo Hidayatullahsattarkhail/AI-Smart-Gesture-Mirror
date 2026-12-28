@@ -43,3 +43,11 @@ config.json
 
 # VOSK models (large files)
 vosk-model-*/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+*.log
+
+# Local calendar data (copy from calendar_events.example.json)
+calendar_events.json
