@@ -50,6 +50,7 @@ export function AssistantOverlay() {
   const voice = useMirror((s) => s.voice)
   const transcript = useMirror((s) => s.transcript)
   const reply = useMirror((s) => s.reply)
+  const partial = useMirror((s) => s.partial)
   const persona = useMirror((s) => s.config?.persona_name ?? 'Mirror')
   const [, tick] = useState(0)
 
@@ -76,6 +77,10 @@ export function AssistantOverlay() {
   const replyText = reply?.display || reply?.text || ''
   const replyIsUrdu = reply?.lang === 'ur' || isUrdu(replyText)
   const transcriptIsUrdu = transcript?.lang === 'ur' || isUrdu(transcript?.text)
+  // While the model is still generating, show the text as it forms (muted); the reply replaces it.
+  const showPartial =
+    !!partial && (voice.state === 'thinking' || voice.state === 'speaking') && (!reply || reply.at < partial.at)
+  const partialIsUrdu = isUrdu(partial?.text)
 
   return (
     <div className="pointer-events-none fixed inset-x-0 z-[600] flex justify-center" style={{ bottom: '5vh' }}>
@@ -147,7 +152,29 @@ export function AssistantOverlay() {
             </AnimatePresence>
 
             <AnimatePresence mode="wait">
-              {replyFresh && replyText && (
+              {showPartial && partial ? (
+                <motion.p
+                  key="partial"
+                  data-testid="partial"
+                  dir="auto"
+                  className={partialIsUrdu ? 'urdu' : ''}
+                  style={{
+                    margin: 0,
+                    fontSize: 'clamp(1.2rem, 2.6vh, 2.6rem)',
+                    fontWeight: 300,
+                    lineHeight: partialIsUrdu ? 1.9 : 1.3,
+                    color: 'var(--muted)',
+                    textShadow: '0 2px 24px rgba(0,0,0,0.7)',
+                  }}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.3 }}
+                >
+                  {partial.text}
+                  <span style={{ opacity: 0.6 }}>▍</span>
+                </motion.p>
+              ) : replyFresh && replyText ? (
                 <motion.p
                   key={replyText}
                   dir="auto"
@@ -166,7 +193,7 @@ export function AssistantOverlay() {
                 >
                   {replyText}
                 </motion.p>
-              )}
+              ) : null}
             </AnimatePresence>
           </motion.div>
         )}

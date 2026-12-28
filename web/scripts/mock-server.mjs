@@ -39,13 +39,19 @@ const state = {
     { id: 2, title: 'Lunch with Sara', time: '13:30', date: null, repeat: null, weekday: null, when: '13:30' },
     { id: 3, title: 'Investor call', time: '17:00', date: null, repeat: 'weekly', weekday: 'thursday', when: 'Thu 17:00' },
   ],
-  users: [{ id: 1, name: 'Hidayat', face_count: 0, last_seen: null }],
+  users: [{ id: 1, name: 'Hidayat', face_count: 0, last_seen: null, created_at: new Date().toISOString(), prefs: { lang: 'auto' } }],
+  facts: { 1: [{ id: 1, fact: "User's sister's wedding is on the 14th.", created_at: new Date().toISOString() }] },
+  workouts: { 1: [{ id: 1, exercise: 'squat', reps: 12, started_at: new Date(Date.now() - 86400000).toISOString(), ended_at: new Date(Date.now() - 86400000 + 95000).toISOString(), notes: '95s' }] },
+  cameraOn: true,
+  present: true,
+  enrol: null,
+  fitness: { active: false, exercise: null, reps: 0, hold_seconds: 0, target: null, stage: 'idle', angle: null, feedback: '', feedback_ur: '', started: 0, posture: null, userId: 0 },
   devices: [],
   pairCode: { code: '482913', url: `http://${HOST}:${PORT}/app?pair=482913`, expires_at: now() + 600 },
   layoutSaves: 0,
   lastLayoutSave: null,
   nextId: 100,
-  auto: { drag: true, voice: true, identity: true },
+  auto: { drag: true, voice: true, identity: true, posture: true },
   music: { state: 'playing', source: 'local', queue: [], index: 0, position: 30, volume: 60 },
   spotify: { configured: true, connected: false },
   alarms: [
@@ -74,8 +80,9 @@ const retained = {
   },
   'data.calendar': { events: state.events, updated_at: new Date().toISOString() },
   'data.notes': { notes: state.notes },
-  'system.status': { camera: true, mic: true, ai: true, version: '2.0.0-dev', uptime: 42 },
+  'system.status': { camera: true, mic: true, ai: true, music: true, alarms: true, fitness: true, spotify: false, version: '2.0.0-dev', uptime: 42 },
   'voice.state': { state: 'idle' },
+  'vision.presence': { present: true, faces: 1 },
 }
 const publicConfig = {
   app_name: 'Smart Mirror',
@@ -193,11 +200,163 @@ function handleCommand(msg) {
   else if (a === 'alarm_dismiss') dismiss()
   else if (a === 'alarm_snooze') snooze(msg.minutes)
   else if (a === 'timer_cancel') { state.timers = msg.id ? state.timers.filter((t) => t.id !== Number(msg.id)) : state.timers.slice(1); publishAlarms() }
+  else if (a === 'workout_start') startWorkout(msg.exercise, msg.target)
+  else if (a === 'workout_stop') stopWorkout()
   else return false
   return true
 }
 retained['data.music'] = musicPayload()
 retained['data.alarms'] = alarmsPayload()
+
+// ----------------------------------------------------------------------------- fitness + faces (mock)
+const EXERCISES = [
+  { key: 'squat', name: 'squats', name_ur: 'اسکواٹس', kind: 'reps' },
+  { key: 'lunge', name: 'lunges', name_ur: 'لنجز', kind: 'reps' },
+  { key: 'pushup', name: 'push-ups', name_ur: 'پش اپس', kind: 'reps' },
+  { key: 'bicep_curl', name: 'bicep curls', name_ur: 'بائسپ کرلز', kind: 'reps' },
+  { key: 'shoulder_press', name: 'shoulder presses', name_ur: 'شولڈر پریس', kind: 'reps' },
+  { key: 'situp', name: 'sit-ups', name_ur: 'سٹ اپس', kind: 'reps' },
+  { key: 'jumping_jack', name: 'jumping jacks', name_ur: 'جمپنگ جیکس', kind: 'jacks' },
+  { key: 'plank', name: 'plank', name_ur: 'پلینک', kind: 'hold' },
+]
+function fitnessPayload() {
+  const f = state.fitness
+  const ex = EXERCISES.find((e) => e.key === f.exercise) || null
+  return {
+    active: f.active, exercise: f.exercise, exercise_name: ex?.name ?? null, exercise_name_ur: ex?.name_ur ?? null,
+    kind: ex?.kind ?? null, reps: f.reps, hold_seconds: f.hold_seconds, target: f.target, stage: f.stage, angle: f.angle,
+    feedback: f.feedback, feedback_ur: f.feedback_ur, elapsed: f.active ? Math.floor(now() - f.started) : 0,
+    posture: f.posture, exercises: EXERCISES, updated_at: now(),
+  }
+}
+function publishFitness() { broadcastEvent('fitness.state', fitnessPayload(), { retain: true }) }
+let fitnessTimer = null
+let poseTimer = null
+/** 33 pose landmarks for a frontal body; `depth` 0 = standing, 1 = deep squat. */
+function poseFor(depth, t) {
+  const lm = Array.from({ length: 33 }, () => [0.5, 0.5, 0])
+  const sway = 0.01 * Math.sin(t * 2)
+  const hipY = 0.52 + 0.1 * depth
+  const kneeY = 0.72 + 0.02 * depth
+  const kneeOut = 0.06 + 0.1 * depth
+  lm[0] = [0.5 + sway, 0.16 + 0.1 * depth, 0.99]
+  lm[2] = [0.48 + sway, 0.15 + 0.1 * depth, 0.9]; lm[5] = [0.52 + sway, 0.15 + 0.1 * depth, 0.9]
+  lm[7] = [0.46 + sway, 0.16 + 0.1 * depth, 0.9]; lm[8] = [0.54 + sway, 0.16 + 0.1 * depth, 0.9]
+  lm[11] = [0.42 + sway, 0.3 + 0.1 * depth, 0.99]; lm[12] = [0.58 + sway, 0.3 + 0.1 * depth, 0.99]
+  lm[13] = [0.37 + sway, 0.42 + 0.06 * depth, 0.95]; lm[14] = [0.63 + sway, 0.42 + 0.06 * depth, 0.95]
+  lm[15] = [0.36 + sway, 0.3 + 0.1 * depth, 0.9]; lm[16] = [0.64 + sway, 0.3 + 0.1 * depth, 0.9]   // arms forward/up
+  lm[23] = [0.45, hipY, 0.99]; lm[24] = [0.55, hipY, 0.99]
+  lm[25] = [0.45 - kneeOut, kneeY, 0.97]; lm[26] = [0.55 + kneeOut, kneeY, 0.97]
+  lm[27] = [0.44, 0.93, 0.95]; lm[28] = [0.56, 0.93, 0.95]
+  return lm
+}
+function startWorkout(exercise, target, userId = 0) {
+  const ex = EXERCISES.find((e) => e.key === exercise)
+  if (!ex) return null
+  stopWorkoutTimers()
+  state.fitness = { active: true, exercise: ex.key, reps: 0, hold_seconds: 0, target: target ? Number(target) : null, stage: 'up', angle: 172, feedback: '', feedback_ur: '', started: now(), posture: null, userId }
+  publishFitness()
+  const t0 = Date.now()
+  let lastRepAt = t0
+  poseTimer = setInterval(() => {
+    const t = (Date.now() - t0) / 1000
+    const phase = (t % 3) / 3                       // 3 s per rep
+    const depth = 0.5 - 0.5 * Math.cos(phase * 2 * Math.PI)
+    broadcastEvent('vision.pose', { landmarks: poseFor(depth, t), ts: now() })
+    const f = state.fitness
+    f.angle = Math.round(172 - 85 * depth)
+    const stage = depth > 0.5 ? 'down' : 'up'
+    if (stage !== f.stage) {
+      if (stage === 'up' && Date.now() - lastRepAt > 1200) {
+        f.reps += 1
+        lastRepAt = Date.now()
+        if (f.reps === 3) { f.feedback = 'Go a little lower.'; f.feedback_ur = 'تھوڑا اور نیچے جائیں۔' }
+        if (f.target && f.reps >= f.target) { f.stage = stage; publishFitness(); return stopWorkout() }
+      }
+      f.stage = stage
+      publishFitness()
+    } else if (ex.kind === 'hold') {
+      f.hold_seconds = Math.round(t * 10) / 10; f.stage = 'hold'
+    }
+  }, 100)
+  fitnessTimer = setInterval(publishFitness, 1000)
+  return fitnessPayload()
+}
+function stopWorkoutTimers() { clearInterval(poseTimer); clearInterval(fitnessTimer); poseTimer = fitnessTimer = null }
+function stopWorkout() {
+  const f = state.fitness
+  if (!f.active) return { active: false }
+  stopWorkoutTimers()
+  const duration = Math.floor(now() - f.started)
+  const ex = EXERCISES.find((e) => e.key === f.exercise)
+  const reps = ex?.kind === 'hold' ? Math.floor(f.hold_seconds) : f.reps
+  const w = { id: state.nextId++, exercise: f.exercise, reps, started_at: new Date(f.started * 1000).toISOString(), ended_at: new Date().toISOString(), notes: `${duration}s` }
+  state.workouts[f.userId] = [w, ...(state.workouts[f.userId] || [])]
+  f.active = false
+  publishFitness()
+  const summary = ex?.kind === 'hold' ? `Great work! You held the plank for ${reps} seconds.` : `Great work! ${reps} ${ex?.name ?? f.exercise} in ${duration} seconds.`
+  return { ...w, summary, duration }
+}
+function setPosture(score) {
+  const tips = score < 60 ? ['Sit up straight, shoulders back.'] : []
+  state.fitness.posture = { score, tilt: 3.2, head_forward: 0.12, slouch: score < 60 ? 0.6 : 0.05, tips, tips_ur: score < 60 ? ['سیدھے بیٹھیں، کندھے پیچھے۔'] : [], ts: now() }
+  publishFitness()
+  if (score < 60) broadcastEvent('fitness.posture_alert', state.fitness.posture)
+}
+// Enrolment: one sample per second once started.
+let enrolTimer = null
+function startEnrol(userId, samples) {
+  clearInterval(enrolTimer)
+  state.enrol = { active: true, user_id: userId, collected: 0, needed: samples, done: false, error: null }
+  enrolTimer = setInterval(() => {
+    const e = state.enrol
+    if (!e || e.done) return clearInterval(enrolTimer)
+    e.collected += 1
+    if (e.collected >= e.needed) {
+      e.done = true; e.active = false
+      const u = state.users.find((x) => x.id === e.user_id)
+      if (u) u.face_count = (u.face_count || 0) + e.collected
+      broadcastEvent('vision.enrolment', { ...e })
+      clearInterval(enrolTimer)
+    }
+  }, 1000)
+  return { ...state.enrol }
+}
+// A tiny PNG (gradient with a lighter face-shaped blob) generated without dependencies.
+import zlib from 'node:zlib'
+function crc32(buf) {
+  let c, crc = 0xffffffff
+  for (let n = 0; n < buf.length; n++) {
+    c = (crc ^ buf[n]) & 0xff
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    crc = (crc >>> 8) ^ c
+  }
+  return (crc ^ 0xffffffff) >>> 0
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length)
+  const td = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td))
+  return Buffer.concat([len, td, crc])
+}
+function snapshotPng(w = 160, h = 120) {
+  const raw = Buffer.alloc((w * 3 + 1) * h)
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0
+    for (let x = 0; x < w; x++) {
+      const i = y * (w * 3 + 1) + 1 + x * 3
+      const dx = (x - w / 2) / (w * 0.18), dy = (y - h * 0.42) / (h * 0.3)
+      const face = dx * dx + dy * dy < 1
+      raw[i] = face ? 214 : 20 + Math.round(40 * y / h)
+      raw[i + 1] = face ? 170 : 24 + Math.round(30 * x / w)
+      raw[i + 2] = face ? 140 : 40
+    }
+  }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', ihdr), pngChunk('IDAT', zlib.deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))])
+}
+const SNAPSHOT = snapshotPng()
+retained['fitness.state'] = fitnessPayload()
 
 // ----------------------------------------------------------------------------- http
 const MIME = {
@@ -304,10 +463,46 @@ async function handleApi(req, res, url) {
     state.users.push(u)
     return json(res, 201, u)
   }
-  if (p.startsWith('/api/users/') && m === 'DELETE') {
-    state.users = state.users.filter((u) => u.id !== Number(p.split('/').pop()))
-    return json(res, 204)
+  if (p === '/api/vision/snapshot.jpg' && m === 'GET') {
+    if (!state.cameraOn) return json(res, 404, { detail: 'Camera is off' })
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' })
+    return res.end(SNAPSHOT)
   }
+  if (p === '/api/vision/state' && m === 'GET') {
+    return json(res, 200, { camera: state.cameraOn, fps: 28.5, hands: state.cameraOn, faces: state.cameraOn, present: state.present, face_count: state.present ? 1 : 0, current_user_id: null, scores: {} })
+  }
+  const userMatch = p.match(/^\/api\/users\/(\d+)(?:\/(faces|facts|workouts)(?:\/(\d+))?)?$/)
+  if (userMatch) {
+    const uid = Number(userMatch[1])
+    const sub = userMatch[2]
+    const subId = userMatch[3] ? Number(userMatch[3]) : null
+    const user = state.users.find((u) => u.id === uid)
+    if (!user) return json(res, 404, { detail: 'No such user' })
+    if (!sub) {
+      if (m === 'GET') return json(res, 200, user)
+      if (m === 'PATCH') { if (body.name) user.name = String(body.name); if (body.prefs) user.prefs = { ...(user.prefs || {}), ...body.prefs }; return json(res, 200, user) }
+      if (m === 'DELETE') { state.users = state.users.filter((u) => u.id !== uid); return json(res, 204) }
+    }
+    if (sub === 'faces') {
+      if (m === 'POST') {
+        if (!state.cameraOn || url.searchParams.get('nocamera') === '1') return json(res, 409, { detail: 'Camera or face recognition is not running' })
+        return json(res, 202, startEnrol(uid, Math.max(1, Math.min(15, Number(body.samples) || 5))))
+      }
+      if (m === 'GET') return json(res, 200, { user_id: uid, face_count: user.face_count || 0, enrolment: state.enrol && state.enrol.user_id === uid ? state.enrol : null })
+      if (m === 'DELETE') { user.face_count = 0; state.enrol = null; return json(res, 200, { ok: true, face_count: 0 }) }
+    }
+    if (sub === 'facts') {
+      const list = (state.facts[uid] = state.facts[uid] || [])
+      if (m === 'GET') return json(res, 200, list)
+      if (m === 'POST') { const f = { id: state.nextId++, fact: String(body.fact || '').trim(), created_at: new Date().toISOString() }; list.unshift(f); return json(res, 201, f) }
+      if (m === 'DELETE' && subId) { state.facts[uid] = list.filter((f) => f.id !== subId); return json(res, 200, { ok: true }) }
+    }
+    if (sub === 'workouts' && m === 'GET') return json(res, 200, state.workouts[uid] || [])
+  }
+  if (p === '/api/fitness' && m === 'GET') return json(res, 200, fitnessPayload())
+  if (p === '/api/fitness/start' && m === 'POST') { const r = startWorkout(body.exercise, body.target); return r ? json(res, 200, r) : json(res, 400, { detail: `unknown exercise ${body.exercise}` }) }
+  if (p === '/api/fitness/stop' && m === 'POST') return json(res, 200, stopWorkout())
+  if (p === '/api/fitness/history' && m === 'GET') return json(res, 200, state.workouts[0] || [])
   // ---- music
   if (p === '/api/music' && m === 'GET') return json(res, 200, musicPayload())
   if (p === '/api/music/library' && m === 'GET') return json(res, 200, LIBRARY)
@@ -363,6 +558,7 @@ async function handleMock(req, res, url) {
       layoutSaves: state.layoutSaves, lastLayoutSave: state.lastLayoutSave, layout: state.layout,
       devices: state.devices.length, notes: state.notes.length, clients: wss.clients.size,
       commands: state.commands, music: musicPayload(), alarms: { count: state.alarms.length, timers: state.timers.length, ringing: !!state.ringing },
+      fitness: fitnessPayload(), enrol: state.enrol, users: state.users, present: state.present, camera: state.cameraOn,
     })
   }
   if (p === '/__mock/auto' && req.method === 'POST') {
@@ -405,6 +601,25 @@ async function handleMock(req, res, url) {
     if (state.timers[0]) { state.timers[0].ends_at = now() + seconds; state.timers[0].duration = seconds }
     else state.timers.push({ id: 1, label: 'Tea', duration: seconds, ends_at: now() + seconds, ends_at_iso: '' })
     publishAlarms()
+    return json(res, 200, { ok: true })
+  }
+  if (p === '/__mock/presence' && req.method === 'POST') {
+    const b = await readBody(req)
+    const present = url.searchParams.get('present') != null ? url.searchParams.get('present') === '1' : !!b.present
+    state.present = present
+    broadcastEvent('vision.presence', { present, faces: present ? 1 : 0 }, { retain: true })
+    return json(res, 200, { present })
+  }
+  if (p === '/__mock/camera' && req.method === 'POST') {
+    const b = await readBody(req)
+    state.cameraOn = b.on !== false
+    retained['system.status'] = { ...retained['system.status'], camera: state.cameraOn }
+    broadcastEvent('system.status', retained['system.status'], { retain: true })
+    return json(res, 200, { camera: state.cameraOn })
+  }
+  if (p === '/__mock/posture' && req.method === 'POST') {
+    const b = await readBody(req)
+    setPosture(Number(b.score ?? 52))
     return json(res, 200, { ok: true })
   }
   if (p === '/__mock/command' && req.method === 'POST') {
@@ -467,6 +682,7 @@ wss.on('connection', (ws, req) => {
   })
   send(ws, { type: 'snapshot', retained })
   if (role === 'kiosk') setTimeout(() => { if (state.auto.identity) broadcastEvent('vision.identity', { user_id: 1, name: 'Hidayat', confidence: 0.93 }) }, 5000)
+  if (role === 'kiosk') setTimeout(() => { if (state.auto.posture && !state.fitness.active) { setPosture(52); setTimeout(() => { if (state.auto.posture) setPosture(88) }, 25000) } }, 12000)
 
   ws.on('message', (raw) => {
     let msg
@@ -576,7 +792,12 @@ async function runVoiceCycle(text, lang) {
   await sleep(1800)
   broadcastEvent('voice.transcript', { text: q, lang: l, final: true })
   broadcastEvent('voice.state', { state: 'thinking', lang: l }, { retain: true })
-  await sleep(1400)
+  // the model "types" the answer before the final reply lands
+  const words = a.split(' ')
+  for (let i = 1; i <= 4; i++) {
+    await sleep(350)
+    broadcastEvent('assistant.partial', { text: words.slice(0, Math.ceil((words.length * i) / 5)).join(' ') })
+  }
   broadcastEvent('voice.state', { state: 'speaking', lang: l }, { retain: true })
   broadcastEvent('assistant.reply', { user_text: q, text: a, display: a, lang: l })
   await sleep(4000)

@@ -12,6 +12,9 @@ import { PairingCard } from './PairingCard'
 import { RingingOverlay } from './RingingOverlay'
 import { Toasts } from './Toasts'
 import { StatusChip } from './StatusChip'
+import { PostureChip } from './PostureChip'
+import { PresenceDimmer } from './PresenceDimmer'
+import { FitnessOverlay } from './FitnessOverlay'
 import { ClockWidget } from './widgets/ClockWidget'
 import { WeatherWidget } from './widgets/WeatherWidget'
 import { NewsWidget } from './widgets/NewsWidget'
@@ -36,6 +39,7 @@ export function Kiosk() {
   const connect = useMirror((s) => s.connect)
   const layout = useMirror((s) => s.layout)
   const config = useMirror((s) => s.config)
+  const workoutActive = useMirror((s) => !!(s.fitness?.active || s.fitnessOverlayForced))
   const kiosk = new URLSearchParams(location.search).get('kiosk') === '1'
 
   useEffect(() => {
@@ -52,6 +56,7 @@ export function Kiosk() {
   const visibleWidgets = enabled.filter((name) => {
     if (layout[name]?.visible === false) return false
     if (name === 'motivation' && config?.ui.show_motivation === false) return false
+    if (name === 'motivation' && workoutActive) return false // the rep counter uses that spot
     if (name === 'music' && features && features.music === false) return false
     if (name === 'alarms' && features && features.alarms === false) return false
     return true
@@ -61,6 +66,7 @@ export function Kiosk() {
     <div className={`relative h-full w-full overflow-hidden ${kiosk ? 'kiosk' : ''}`}>
       <AuroraBackground />
       <StatusChip />
+      <PostureChip />
       <GreetingBanner />
       <div className="absolute inset-0">
         <AnimatePresence>
@@ -75,7 +81,9 @@ export function Kiosk() {
         </AnimatePresence>
       </div>
       <AssistantOverlay />
+      <FitnessOverlay />
       <PairingCard />
+      <PresenceDimmer />
       <RingingOverlay />
       <Toasts />
       <VirtualCursor />

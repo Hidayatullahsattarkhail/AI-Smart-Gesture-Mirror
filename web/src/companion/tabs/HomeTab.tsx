@@ -12,6 +12,8 @@ const CHIPS: { label: string; text: string; prefill?: boolean }[] = [
   { label: 'Calendar', text: "what's on my calendar" },
   { label: 'Play music', text: 'play some music' },
   { label: 'Alarm 7:00', text: 'set an alarm for 7' },
+  { label: 'How do I look?', text: 'how do I look' },
+  { label: 'Squats ×10', text: "let's do 10 squats" },
   { label: 'Add note', text: 'add note ', prefill: true },
 ]
 

@@ -1,4 +1,4 @@
-import { Languages, Palette, RefreshCw } from 'lucide-react'
+import { Bot, Camera, Dumbbell, Languages, Mic, Music2, Palette, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { WIDGET_NAMES, type Layout, type Settings } from '../../lib/types'
@@ -6,6 +6,7 @@ import { DEFAULT_LAYOUT } from '../../lib/utils'
 import { useMirror } from '../../store'
 import { Button, Card, ErrorText, SectionTitle, Spinner, Toggle } from '../ui'
 import { ProfilesTab } from './ProfilesTab'
+import { ProfileDetail } from './ProfileDetail'
 
 const THEMES: { key: string; label: string; swatch: string }[] = [
   { key: 'aurora', label: 'Aurora', swatch: 'linear-gradient(120deg,#5eead4,#818cf8)' },
@@ -36,7 +37,9 @@ export function MirrorTab() {
   const [settings, setSettings] = useState<Settings>({})
   const [error, setError] = useState('')
   const [resetting, setResetting] = useState(false)
+  const [profileId, setProfileId] = useState<number | null>(null)
   const setTheme = useMirror((s) => s.setTheme)
+  const status = useMirror((s) => s.systemStatus)
 
   const load = useCallback(async () => {
     try {
@@ -91,8 +94,40 @@ export function MirrorTab() {
     }
   }
 
+  if (profileId !== null) return <ProfileDetail userId={profileId} onBack={() => setProfileId(null)} />
+
+  const hardware: { key: keyof typeof STATUS_ICONS; label: string; on: boolean | undefined }[] = [
+    { key: 'camera', label: 'Camera', on: status?.camera },
+    { key: 'mic', label: 'Mic', on: status?.mic },
+    { key: 'ai', label: 'AI', on: status?.ai },
+    { key: 'fitness', label: 'Fitness', on: status?.fitness },
+    { key: 'spotify', label: 'Spotify', on: status?.spotify },
+  ]
+
   return (
     <div className="flex flex-col gap-5">
+      <Card>
+        <SectionTitle>On the mirror</SectionTitle>
+        <div className="grid grid-cols-5 gap-1.5 text-center text-[11px]">
+          {hardware.map(({ key, label, on }) => {
+            const Icon = STATUS_ICONS[key]
+            const color = on === undefined ? 'var(--faint)' : on ? 'var(--accent)' : 'var(--faint)'
+            return (
+              <div
+                key={key}
+                className="flex flex-col items-center gap-1 rounded-xl py-2"
+                style={{ background: 'var(--card-strong)', border: '1px solid var(--border)', color }}
+                title={on === false ? `${label} off` : label}
+              >
+                <Icon className="h-4 w-4" />
+                <span style={{ color: 'var(--muted)' }}>{label}</span>
+                <span className="h-1.5 w-1.5 rounded-full" style={{ background: on ? 'var(--accent)' : 'var(--border-strong)' }} />
+              </div>
+            )
+          })}
+        </div>
+      </Card>
+
       <Card>
         <SectionTitle
           right={
@@ -190,7 +225,9 @@ export function MirrorTab() {
         <ErrorText>{error}</ErrorText>
       </Card>
 
-      <ProfilesTab />
+      <ProfilesTab onOpen={(u) => setProfileId(u.id)} />
     </div>
   )
 }
+
+const STATUS_ICONS = { camera: Camera, mic: Mic, ai: Bot, fitness: Dumbbell, spotify: Music2 }

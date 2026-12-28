@@ -3,7 +3,12 @@ import { MirrorSocket } from './lib/ws'
 import type {
   CalendarData,
   AlarmsData,
+  EnrolmentStatus,
+  FitnessState,
   IdentityData,
+  PartialData,
+  PoseData,
+  PresenceData,
   Layout,
   MusicData,
   NewsData,
@@ -54,6 +59,15 @@ interface MirrorState {
   transcript?: TranscriptData
   reply?: ReplyData & { at: number }
   identity?: { name: string; at: number }
+  presence?: PresenceData & { at: number }
+  /** Last moment anything happened in front of the mirror (cursor, voice, alarms…). Drives dimming. */
+  activityAt: number
+  fitness?: FitnessState
+  fitnessAt: number
+  fitnessOverlayForced: boolean
+  pose?: { landmarks: PoseData['landmarks']; at: number }
+  partial?: { text: string; at: number }
+  postureAlertAt: number
   toasts: Toast[]
   focus?: { widget: string; at: number }
   dragging: string | null
@@ -76,6 +90,7 @@ interface MirrorState {
   advanceNews: (delta: number) => void
   setShowPairing: (show: boolean, forced?: boolean) => void
   command: (action: string, extra?: Record<string, unknown>) => void
+  markActivity: () => void
 }
 
 export const useMirror = create<MirrorState>((set, get) => ({
@@ -91,6 +106,10 @@ export const useMirror = create<MirrorState>((set, get) => ({
   voice: { state: 'idle' },
   musicAt: 0,
   alarmsAt: 0,
+  activityAt: Date.now(),
+  fitnessAt: 0,
+  fitnessOverlayForced: false,
+  postureAlertAt: 0,
   toasts: [],
   dragging: null,
   newsIndex: 0,
@@ -175,7 +194,51 @@ export const useMirror = create<MirrorState>((set, get) => ({
       case 'alarm.ring': {
         const ringing = d as AlarmsData['ringing']
         const current = get().alarms ?? { alarms: [], timers: [], ringing: null }
-        set({ alarms: { ...current, ringing }, alarmsAt: Date.now() })
+        set({ alarms: { ...current, ringing }, alarmsAt: Date.now(), activityAt: Date.now() })
+        break
+      }
+      case 'vision.presence': {
+        const p = d as PresenceData
+        set({ presence: { ...p, at: Date.now() }, ...(p.present ? { activityAt: Date.now() } : {}) })
+        break
+      }
+      case 'vision.pose': {
+        const p = d as PoseData
+        if (Array.isArray(p?.landmarks)) set({ pose: { landmarks: p.landmarks, at: Date.now() } })
+        break
+      }
+      case 'fitness.state': {
+        const f = d as FitnessState
+        const wasActive = get().fitness?.active ?? false
+        set({
+          fitness: f,
+          fitnessAt: Date.now(),
+          fitnessOverlayForced: f.active ? get().fitnessOverlayForced : false,
+          activityAt: f.active ? Date.now() : get().activityAt,
+        })
+        if (f.active && !wasActive) set({ pose: undefined })
+        break
+      }
+      case 'fitness.posture_alert':
+        set({ postureAlertAt: Date.now() })
+        break
+      case 'assistant.partial': {
+        const p = d as PartialData
+        if (p && typeof p.text === 'string') set({ partial: { text: p.text, at: Date.now() }, activityAt: Date.now() })
+        break
+      }
+      case 'vision.enrolment': {
+        const e = d as EnrolmentStatus
+        if (e && e.done && !e.error) {
+          const say = (name?: string) => get().addToast(name ? `Face saved for ${name}` : 'Face saved')
+          fetch('/api/users')
+            .then((r) => (r.ok ? r.json() : []))
+            .then((list: unknown) => {
+              const users = Array.isArray(list) ? (list as { id: number; name: string }[]) : []
+              say(users.find((u) => u.id === e.user_id)?.name)
+            })
+            .catch(() => say())
+        }
         break
       }
       case 'alarm.dismissed':
@@ -187,9 +250,12 @@ export const useMirror = create<MirrorState>((set, get) => ({
       case 'system.status':
         set({ systemStatus: d as SystemStatus })
         break
-      case 'voice.state':
-        set({ voice: d as VoiceStateData })
+      case 'voice.state': {
+        const v = d as VoiceStateData
+        const prev = get().voice
+        set({ voice: v, ...(v.state !== prev.state ? { activityAt: Date.now() } : {}) })
         break
+      }
       case 'voice.transcript':
         set({ transcript: d as TranscriptData })
         break
@@ -198,6 +264,8 @@ export const useMirror = create<MirrorState>((set, get) => ({
         set({
           reply: { ...reply, at: Date.now() },
           transcript: reply.user_text ? { text: reply.user_text, final: true } : get().transcript,
+          partial: undefined,
+          activityAt: Date.now(),
         })
         break
       }
@@ -214,7 +282,8 @@ export const useMirror = create<MirrorState>((set, get) => ({
             if (cmd.text) get().addToast(cmd.text)
             break
           case 'focus_widget':
-            if (cmd.widget) set({ focus: { widget: cmd.widget, at: Date.now() } })
+            if (cmd.widget === 'fitness') set({ fitnessOverlayForced: true, activityAt: Date.now() })
+            else if (cmd.widget) set({ focus: { widget: cmd.widget, at: Date.now() } })
             break
           case 'show_widget':
           case 'hide_widget':
@@ -229,6 +298,12 @@ export const useMirror = create<MirrorState>((set, get) => ({
             break
           case 'set_theme':
             if (cmd.theme) get().setTheme(cmd.theme)
+            break
+          case 'show_overlay':
+            if (cmd.overlay === 'fitness') set({ fitnessOverlayForced: true, activityAt: Date.now() })
+            break
+          case 'hide_overlay':
+            if (cmd.overlay === 'fitness') set({ fitnessOverlayForced: false })
             break
           case 'show_pairing':
             get().setShowPairing(true, true)
@@ -277,6 +352,10 @@ export const useMirror = create<MirrorState>((set, get) => ({
 
   command: (action, extra = {}) => {
     get().send({ type: 'command', action, ...extra })
+  },
+
+  markActivity: () => {
+    if (Date.now() - get().activityAt > 1000) set({ activityAt: Date.now() })
   },
 }))
 

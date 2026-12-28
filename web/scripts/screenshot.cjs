@@ -29,7 +29,10 @@ async function getJson(url, init) {
 
 function watchConsole(page, label, errors) {
   page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(`${label}: ${m.text()}`)
+    if (m.type() !== 'error') return
+    const url = (m.location && m.location().url) || ''
+    if (/\/api\/vision\/snapshot/.test(url) && /Failed to load resource/.test(m.text())) return // expected while the camera is off
+    errors.push(`${label}: ${m.text()}`)
   })
   page.on('pageerror', (e) => errors.push(`${label}: ${e.message}`))
 }
@@ -138,13 +141,13 @@ async function companion(browser, errors) {
   const homeText = await page.textContent('body')
   check('companion: live reply shown on Home', /You said|degrees|Sure/.test(homeText))
 
-  for (const tab of ['Music', 'Alarms', 'Notes', 'Events', 'Mirror']) {
+  for (const tab of ['Music', 'Alarms', 'Lists', 'Fitness', 'Mirror']) {
     await page.locator('nav button', { hasText: tab }).click()
     await sleep(900)
     await page.screenshot({ path: path.join(OUT, `companion-${tab.toLowerCase()}.png`) })
   }
   // Notes: add one through the UI and confirm the server has it.
-  await page.locator('nav button', { hasText: 'Notes' }).click()
+  await page.locator('nav button', { hasText: 'Lists' }).click()
   await sleep(400)
   const before = (await getJson(`${BASE}/__mock/state`)).notes
   await page.getByPlaceholder('New note…').fill('Playwright was here')
@@ -292,14 +295,155 @@ async function musicAlarms(browser, errors) {
   await post(`${BASE}/__mock/auto`, { drag: true, voice: true, identity: true })
 }
 
+
+async function facesFitness(browser, errors) {
+  await post(`${BASE}/__mock/auto`, { drag: false, voice: false, identity: false, posture: false })
+  await post(`${BASE}/__mock/cursor`, { pause: true })
+  await post(`${BASE}/__mock/presence`, { present: true })
+  await post(`${BASE}/__mock/camera`, { on: true })
+  await post(`${BASE}/__mock/timer`, { seconds: 590 }) // keep the demo timer from ringing mid-test
+  await post(`${BASE}/api/alarms/dismiss`, {})
+  await post(`${BASE}/api/fitness/stop`, {})
+  const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  watchConsole(page, 'kiosk-fitness', errors)
+  await page.goto(`${BASE}/?kiosk=1&dim_after=2`, { waitUntil: 'networkidle' })
+  await sleep(1500)
+
+  // ---- fitness overlay
+  check('fitness: overlay hidden when idle', (await page.locator('[data-testid="fitness-overlay"]').count()) === 0)
+  await post(`${BASE}/api/fitness/start`, { exercise: 'squat', target: 10 })
+  await sleep(1600)
+  check('fitness: overlay appears after start', await page.locator('[data-testid="fitness-overlay"]').isVisible())
+  const lines = await page.locator('[data-testid="skeleton"] line').count()
+  check('fitness: skeleton drawn (≥10 lines)', lines >= 10, String(lines))
+  const skeletonOpacity = await page.locator('[data-testid="skeleton"]').evaluate((el) => getComputedStyle(el).opacity)
+  check('fitness: skeleton visible while pose is fresh', Number(skeletonOpacity) > 0.9, skeletonOpacity)
+  const reps1 = Number(await page.locator('[data-testid="rep-counter"]').innerText())
+  await sleep(4000)
+  const reps2 = Number(await page.locator('[data-testid="rep-counter"]').innerText())
+  check('fitness: rep counter increments', reps2 > reps1, `${reps1} → ${reps2}`)
+  await sleep(3000)
+  const overlayText = (await page.locator('[data-testid="fitness-overlay"]').innerText()).replace(/\s+/g, ' ')
+  check('fitness: overlay shows exercise, target and stage', /squats/i.test(overlayText) && /\/ 10/.test(overlayText) && /(UP|DOWN)/.test(overlayText), overlayText.slice(0, 200))
+  check('fitness: feedback cue shown at rep 3', await page.locator('[data-testid="fitness-feedback"]').count() === 1 && /lower/i.test(overlayText), overlayText.slice(0, 200))
+  await page.screenshot({ path: path.join(OUT, 'kiosk-fitness.png') })
+  const stopped = await post(`${BASE}/api/fitness/stop`, {})
+  check('fitness: stop returns a summary', /Great work/.test(stopped.summary || ''), JSON.stringify(stopped))
+  await sleep(900)
+  check('fitness: overlay hidden after stop', (await page.locator('[data-testid="fitness-overlay"]').count()) === 0)
+
+  // ---- posture chip
+  await post(`${BASE}/__mock/posture`, { score: 52 })
+  await sleep(700)
+  const chip = page.locator('[data-testid="posture-chip"]')
+  check('posture: chip shown for a low score', (await chip.count()) === 1 && /Posture\s*52/.test((await chip.innerText()).replace(/\s+/g, ' ')), await chip.count() ? await chip.innerText() : 'none')
+  await post(`${BASE}/__mock/posture`, { score: 90 })
+  await sleep(700)
+  check('posture: chip hides when the score recovers', (await chip.count()) === 0)
+
+  // ---- partial text while thinking
+  await post(`${BASE}/__mock/voice`, { text: 'tell me something interesting about Islamabad', lang: 'en' })
+  await sleep(1800 + 900) // listening 1.8 s, then ~2 partials
+  const partial = page.locator('[data-testid="partial"]')
+  const partialText = (await partial.count()) ? await partial.innerText() : ''
+  check('voice: partial text visible before the reply', partialText.length > 3 && /Sure/.test(partialText), partialText)
+  await sleep(2200)
+  check('voice: reply replaced the partial', (await partial.count()) === 0 && /tell me something interesting/.test(await page.textContent('body')))
+
+  // ---- presence dimming (dim_after=2 s for the test)
+  // let the voice cycle finish first: its idle transition counts as activity and would wake the screen
+  await page.waitForFunction(() => /Mirror|Voice off/.test(document.body.innerText) && !/Speaking|Thinking|Listening/.test(document.body.innerText), null, { timeout: 15000 }).catch(() => {})
+  await sleep(500)
+  await post(`${BASE}/__mock/presence`, { present: false })
+  // voice activity a few seconds ago keeps it awake; dim_after=2 s of quiet, then a 2 s fade
+  const flagged = await page.waitForFunction(() => document.documentElement.dataset.dimmed === '1', null, { timeout: 15000 }).then(() => true).catch(() => false)
+  check('presence: html flag set', flagged)
+  await sleep(2300)
+  const dimOpacity = await page.locator('[data-testid="dimmer"]').evaluate((el) => Number(getComputedStyle(el).opacity))
+  check('presence: stage dims when nobody is there', dimOpacity > 0.5, String(dimOpacity))
+  await page.screenshot({ path: path.join(OUT, 'kiosk-dimmed.png') })
+  await post(`${BASE}/__mock/cursor`, { x: 0.4, y: 0.5 })
+  await sleep(700)
+  const restored = await page.locator('[data-testid="dimmer"]').evaluate((el) => Number(getComputedStyle(el).opacity))
+  check('presence: cursor activity restores brightness', restored < 0.5 && (await page.evaluate(() => document.documentElement.dataset.dimmed)) === '0', String(restored))
+  await post(`${BASE}/__mock/presence`, { present: true })
+  await ctx.close()
+
+  // ---- companion: profile detail with enrolment, facts; fitness screen; lists
+  const { ctx: pctx, page: phone } = await pairNewContext(browser, errors, 'companion-profile')
+  await phone.locator('nav button', { hasText: 'Mirror' }).click()
+  await sleep(800)
+  const mirrorText = await phone.textContent('body')
+  check('companion: mirror tab shows hardware status', /Camera/.test(mirrorText) && /Spotify/.test(mirrorText) && /Fitness/.test(mirrorText))
+  await phone.locator('[data-testid="profile-1"]').click()
+  await sleep(1500)
+  check('companion: profile detail opened', (await phone.locator('[data-testid="profile-detail"]').count()) === 1)
+  const snapshotOk = await phone.locator('[data-testid="snapshot"]').evaluate((img) => img.complete && img.naturalWidth > 0).catch(() => false)
+  check('companion: camera snapshot rendered', snapshotOk)
+  check('companion: memory fact listed', /wedding/.test(await phone.textContent('body')))
+  await phone.getByRole('button', { name: /Start enrolment/ }).click()
+  await sleep(2600)
+  const progress = (await phone.locator('[data-testid="enrol-progress"]').count()) ? await phone.locator('[data-testid="enrol-progress"]').innerText() : ''
+  check('companion: enrolment progress shown', /[1-3] \/ 5/.test(progress), progress)
+  await phone.screenshot({ path: path.join(OUT, 'companion-profile.png') })
+  await sleep(3500)
+  const done = (await phone.locator('[data-testid="enrol-done"]').count()) ? await phone.locator('[data-testid="enrol-done"]').innerText() : ''
+  check('companion: enrolment reached 5/5 and saved', /Face saved/.test(done) && /5 samples/.test(done), done)
+  const st = await getJson(`${BASE}/__mock/state`)
+  check('companion: server recorded face samples', st.users[0].face_count === 5, JSON.stringify(st.users[0]))
+  await phone.getByPlaceholder('Add something to remember…').fill('User drinks tea without sugar.')
+  await phone.getByRole('button', { name: 'Add fact' }).click()
+  await sleep(700)
+  check('companion: fact added', /without sugar/.test(await phone.textContent('body')))
+
+  // camera off path
+  await post(`${BASE}/__mock/camera`, { on: false })
+  await sleep(2600)
+  check('companion: camera-off message in preview', /Camera is off on the mirror/.test(await phone.textContent('body')))
+  await post(`${BASE}/__mock/camera`, { on: true })
+
+  // fitness screen
+  await phone.locator('nav button', { hasText: 'Fitness' }).click()
+  await sleep(900)
+  const histBefore = (await phone.locator('[data-testid="fitness-history"] li').count())
+  await phone.getByRole('button', { name: 'push-ups', exact: true }).click()
+  await phone.getByLabel('Target reps').fill('6')
+  await phone.getByRole('button', { name: 'Start' }).click()
+  await sleep(3500)
+  const liveCount = (await phone.locator('[data-testid="fitness-live-count"]').count()) ? Number(await phone.locator('[data-testid="fitness-live-count"]').innerText()) : -1
+  check('companion: live workout card counts reps', liveCount >= 1, String(liveCount))
+  await phone.screenshot({ path: path.join(OUT, 'companion-fitness.png') })
+  await phone.getByRole('button', { name: /Stop workout/ }).click()
+  await sleep(1200)
+  const histAfter = (await phone.locator('[data-testid="fitness-history"] li').count())
+  check('companion: history grew after stopping', histAfter === histBefore + 1, `${histBefore} → ${histAfter}`)
+  check('companion: summary shown after stop', /Great work/.test(await phone.textContent('body')))
+
+  // lists tab
+  await phone.locator('nav button', { hasText: 'Lists' }).click()
+  await sleep(700)
+  check('companion: lists tab shows notes', /Buy milk/.test(await phone.textContent('body')))
+  await phone.getByRole('tab', { name: 'events' }).click()
+  await sleep(700)
+  check('companion: lists tab switches to events', /Team standup/.test(await phone.textContent('body')))
+  await phone.screenshot({ path: path.join(OUT, 'companion-lists.png') })
+  await pctx.close()
+
+  await post(`${BASE}/__mock/cursor`, { pause: false })
+  await post(`${BASE}/__mock/auto`, { drag: true, voice: true, identity: true, posture: true })
+}
+
 ;(async () => {
   const browser = await chromium.launch()
   const errors = []
+  const only = process.env.ONLY // e.g. ONLY=faces to iterate on one section
   try {
-    await kiosk(browser, 1920, 1080, '1080p', errors)
-    await kiosk(browser, 3840, 2160, '4k', errors)
-    await companion(browser, errors)
-    await musicAlarms(browser, errors)
+    if (!only || only === 'kiosk') await kiosk(browser, 1920, 1080, '1080p', errors)
+    if (!only || only === 'kiosk') await kiosk(browser, 3840, 2160, '4k', errors)
+    if (!only || only === 'companion') await companion(browser, errors)
+    if (!only || only === 'music') await musicAlarms(browser, errors)
+    if (!only || only === 'faces') await facesFitness(browser, errors)
   } finally {
     await browser.close()
   }

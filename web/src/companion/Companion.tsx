@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { AlarmClock, CalendarDays, Home, LayoutGrid, Music, StickyNote } from 'lucide-react'
+import { AlarmClock, Dumbbell, Home, LayoutGrid, ListChecks, Music } from 'lucide-react'
 import { useEffect, useState, type ComponentType } from 'react'
 import { getToken, setUnauthorizedHandler } from '../lib/api'
 import { useMirror } from '../store'
@@ -7,19 +7,20 @@ import { PairScreen } from './PairScreen'
 import { HomeTab } from './tabs/HomeTab'
 import { MusicTab } from './tabs/MusicTab'
 import { AlarmsTab } from './tabs/AlarmsTab'
-import { NotesTab } from './tabs/NotesTab'
-import { EventsTab } from './tabs/EventsTab'
+import { ListsTab } from './tabs/ListsTab'
+import { FitnessTab } from './tabs/FitnessTab'
 import { MirrorTab } from './tabs/MirrorTab'
 
-type TabKey = 'home' | 'music' | 'alarms' | 'notes' | 'events' | 'mirror'
+type TabKey = 'home' | 'music' | 'alarms' | 'lists' | 'fitness' | 'mirror'
 
-// Profiles live at the bottom of the Mirror tab to keep the bar to six items.
+// Six tabs keep the labels readable on a 390 px phone: notes + events share "Lists",
+// profiles live at the bottom of the Mirror tab.
 const TABS: { key: TabKey; label: string; icon: ComponentType<{ className?: string }>; view: ComponentType }[] = [
   { key: 'home', label: 'Home', icon: Home, view: HomeTab },
   { key: 'music', label: 'Music', icon: Music, view: MusicTab },
   { key: 'alarms', label: 'Alarms', icon: AlarmClock, view: AlarmsTab },
-  { key: 'notes', label: 'Notes', icon: StickyNote, view: NotesTab },
-  { key: 'events', label: 'Events', icon: CalendarDays, view: EventsTab },
+  { key: 'lists', label: 'Lists', icon: ListChecks, view: ListsTab },
+  { key: 'fitness', label: 'Fitness', icon: Dumbbell, view: FitnessTab },
   { key: 'mirror', label: 'Mirror', icon: LayoutGrid, view: MirrorTab },
 ]
 
@@ -30,6 +31,7 @@ export function Companion() {
   const connection = useMirror((s) => s.connection)
   const appName = useMirror((s) => s.config?.app_name ?? 'Smart Mirror')
   const ringing = useMirror((s) => s.alarms?.ringing ?? null)
+  const workoutActive = useMirror((s) => s.fitness?.active ?? false)
 
   useEffect(() => {
     setUnauthorizedHandler(() => setTokenState(null))
@@ -94,7 +96,7 @@ export function Companion() {
       >
         {TABS.map(({ key, label, icon: Icon }) => {
           const on = key === tab
-          const badge = key === 'alarms' && ringing
+          const badge = (key === 'alarms' && ringing) || (key === 'fitness' && workoutActive)
           return (
             <button
               key={key}

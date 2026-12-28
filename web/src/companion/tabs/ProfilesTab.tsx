@@ -1,10 +1,10 @@
-import { Plus, ScanFace, Trash2 } from 'lucide-react'
+import { ChevronRight, Plus, ScanFace, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, asList } from '../../lib/api'
 import type { UserProfile } from '../../lib/types'
 import { Button, Card, Empty, ErrorText, Input, SectionTitle, Spinner } from '../ui'
 
-export function ProfilesTab() {
+export function ProfilesTab({ onOpen }: { onOpen?: (user: UserProfile) => void }) {
   const [users, setUsers] = useState<UserProfile[] | null>(null)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -73,23 +73,29 @@ export function ProfilesTab() {
           <ul className="m-0 flex list-none flex-col p-0">
             {users.map((u) => (
               <li key={u.id} className="flex items-center gap-3 py-3" style={{ borderBottom: '1px solid var(--border)' }}>
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-base font-medium"
-                  style={{ background: 'var(--card-strong)', border: '1px solid var(--border)' }}
+                <button
+                  type="button"
+                  onClick={() => onOpen?.(u)}
+                  data-testid={`profile-${u.id}`}
+                  className="flex flex-1 items-center gap-3 text-left"
                 >
-                  {u.name.slice(0, 1).toUpperCase()}
-                </div>
-                <div className="flex-1">
-                  <div className="text-base" dir="auto">
-                    {u.name}
+                  <div
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-base font-medium"
+                    style={{ background: 'var(--card-strong)', border: '1px solid var(--border)' }}
+                  >
+                    {u.name.slice(0, 1).toUpperCase()}
                   </div>
-                  <div className="text-xs" style={{ color: 'var(--faint)' }}>
-                    {u.face_count ? `${u.face_count} face samples` : 'No face enrolled'}
+                  <div className="flex-1">
+                    <div className="text-base" dir="auto">
+                      {u.name}
+                    </div>
+                    <div className="flex items-center gap-1 text-xs" style={{ color: u.face_count ? 'var(--accent)' : 'var(--faint)' }}>
+                      <ScanFace className="h-3 w-3" />
+                      {u.face_count ? `${u.face_count} face samples` : 'No face enrolled · tap to enrol'}
+                    </div>
                   </div>
-                </div>
-                <Button disabled className="!px-3 !py-1.5 text-xs" title="Coming in Phase 2">
-                  <ScanFace className="h-3.5 w-3.5" /> Enrol face
-                </Button>
+                  <ChevronRight className="h-4 w-4" style={{ color: 'var(--faint)' }} />
+                </button>
                 <button
                   type="button"
                   onClick={() => void remove(u)}
@@ -104,7 +110,7 @@ export function ProfilesTab() {
           </ul>
         )}
         <p className="mt-3 text-xs" style={{ color: 'var(--faint)' }}>
-          Face enrolment arrives in Phase 2: the mirror will greet each person by name and show their own layout.
+          Tap a person to enrol their face, set their language, and see what the mirror remembers about them.
         </p>
       </Card>
     </div>
