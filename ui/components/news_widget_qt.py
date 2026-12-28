@@ -3,19 +3,20 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFont
 from ui.draggable_widget import DraggableWidget
 
+
 class NewsWidget(DraggableWidget):
     def __init__(self, news_service, parent=None):
         super().__init__(parent)
         self.news_service = news_service
-        self.setFixedSize(450, 120)  # Increased height for better visibility
-        
+        self.setFixedSize(450, 120)
+
         layout = QVBoxLayout()
         layout.setContentsMargins(20, 15, 20, 15)
-        layout.setSpacing(8)  # Better spacing between header and content
-        
+        layout.setSpacing(8)
+
         self.headlines = []
         self.current_index = 0
-        
+
         # Header
         header = QLabel("TODAY'S BIG NEWS")
         header.setAlignment(Qt.AlignmentFlag.AlignLeft)
@@ -25,38 +26,37 @@ class NewsWidget(DraggableWidget):
         # News label
         self.news_label = QLabel("Loading News...")
         self.news_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        font = QFont("Helvetica", 13)
-        self.news_label.setFont(font)
+        self.news_label.setFont(QFont("Helvetica", 13))
         self.news_label.setStyleSheet("color: white; background: transparent; padding-top: 5px;")
         self.news_label.setWordWrap(True)
-        self.news_label.setMaximumHeight(70)  # Limit height to prevent overflow
+        self.news_label.setMaximumHeight(70)
         layout.addWidget(self.news_label)
-        
+
         self.setLayout(layout)
-        
-        # Update timer
-        self.update_timer = QTimer()
-        self.update_timer.timeout.connect(self.fetch_news)
-        self.update_timer.start(1800000)  # 30 minutes
-        
-        # Scroll timer
-        self.scroll_timer = QTimer()
+
+        # Rotate headlines every 10 seconds. Data refresh is driven by the
+        # service (background thread) and UIManager's periodic refresh.
+        self.scroll_timer = QTimer(self)
         self.scroll_timer.timeout.connect(self.scroll_news)
-        self.scroll_timer.start(10000)  # 10 seconds
-        
+        self.scroll_timer.start(10000)
+
+        self.news_service.updated.connect(self._set_headlines)
         self.fetch_news()
-    
+
     def fetch_news(self):
-        """Fetch news headlines"""
-        self.headlines = self.news_service.get_headlines()
-        if not self.headlines:
-            self.headlines = ["No news available"]
+        """Render cached headlines and ask the service to refresh if stale (non-blocking)."""
+        self._set_headlines(self.news_service.get_headlines())
+
+    def _set_headlines(self, headlines):
+        headlines = list(headlines) if headlines else ["No news available"]
+        if headlines == self.headlines:
+            return  # Nothing changed; keep rotating where we were.
+        self.headlines = headlines
         self.current_index = 0
         self.scroll_news()
-    
+
     def scroll_news(self):
-        """Scroll to next headline"""
+        """Show the next headline."""
         if self.headlines:
             self.news_label.setText(self.headlines[self.current_index])
             self.current_index = (self.current_index + 1) % len(self.headlines)
-

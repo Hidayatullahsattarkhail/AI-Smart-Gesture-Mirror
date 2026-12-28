@@ -1,10 +1,5 @@
-from PyQt6.QtWidgets import QWidget, QLabel, QVBoxLayout
+from PyQt6.QtWidgets import QLabel, QVBoxLayout
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QFont, QColor, QPalette
-
-from PyQt6.QtWidgets import QWidget, QLabel, QVBoxLayout
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QFont, QColor, QPalette
 from ui.draggable_widget import DraggableWidget
 
 class ResponseWidget(DraggableWidget):
@@ -36,7 +31,6 @@ class ResponseWidget(DraggableWidget):
                 font-family: 'Arial';
                 font-size: 32px;
                 font-weight: bold;
-                text-shadow: 0px 0px 10px rgba(0, 255, 255, 0.5);
             }
         """)
         

@@ -1,168 +1,216 @@
-import cv2
-import mediapipe as mp
+import math
 import threading
 import time
-import math
+
+import cv2
+import mediapipe as mp
+
 from gestures.camera import CameraSystem
 
 
+# MediaPipe hand landmark indices
+WRIST = 0
+THUMB_TIP = 4
+INDEX_TIP = 8
+MIDDLE_MCP = 9
+
+
 class GestureController:
+    """Tracks one hand with MediaPipe and emits cursor / pinch / drag events.
+
+    Events (sent through `callback(event_type, data)` from the tracking thread):
+      cursor_move  {x, y}
+      pinch_start  {x, y}
+      drag_start   {x, y, start_x, start_y}
+      drag_move    {x, y, delta_x, delta_y}
+      drag_end     {x, y}
+      click        {x, y}
+      hand_lost    {}
+
+    Camera and MediaPipe are initialised on the tracking thread so the UI can
+    appear immediately.
+    """
+
     def __init__(self, screen_width, screen_height, callback, config):
         self.screen_width = screen_width
         self.screen_height = screen_height
         self.callback = callback
         self.config = config
-        
-        # Camera setup / Camera ki settings
-        camera_config = config.get('camera', {})
-        self.camera = CameraSystem(
-            use_oakd=camera_config.get('use_oakd', False),
-            width=camera_config.get('width', 640),
-            height=camera_config.get('height', 480)
-        )
-        
-        # MediaPipe setup / MediaPipe start karein
-        self.mp_hands = mp.solutions.hands
-        self.hands = self.mp_hands.Hands(
-            static_image_mode=False,
-            max_num_hands=1,
-            min_detection_confidence=0.7,
-            min_tracking_confidence=0.5
-        )
-        self.mp_draw = mp.solutions.drawing_utils
-        
+
+        self.camera_config = config.get('camera', {})
+        gestures_cfg = config.get('gestures', {})
+
+        self.camera = None
+        self.hands = None
+
         # State management / State sambhalna
         self.running = False
         self.thread = None
-        
+        self.hand_visible = False
+        self.frames_without_hand = 0
+        self.hand_lost_frames = 10  # ~1/3 s at 30 fps
+
         # Cursor state / Cursor ki halat
         self.cursor_x = screen_width // 2
         self.cursor_y = screen_height // 2
-        self.prev_index_x = 0
-        self.prev_index_y = 0
-        
-        # Pinch state machine / Pinch state machine
-        self.pinch_state = 'idle'  # idle, pinching, dragging
-        self.pinch_threshold = 50  # pixels distance
-        self.dragged_widget = None
+
+        # Pinch state machine: idle -> pinching -> dragging
+        self.pinch_state = 'idle'
         self.drag_start_x = 0
         self.drag_start_y = 0
-        
-        # Smoothing / Smoothing factor
-        self.smoothing_factor = config.get('gestures', {}).get('smoothing', 0.5)
-        
-        # Window bounds
-        self.widget_bounds = {
-            'x': 0,
-            'y': 0,
-            'width': screen_width,
-            'height': screen_height
-        }
-    
-    def set_widget_bounds(self, x, y, width, height):
-        """Set the bounds of the widget area / Widget area ki hadood set karein"""
-        self.widget_bounds = {'x': x, 'y': y, 'width': width, 'height': height}
-    
-    def _is_point_in_bounds(self, x, y):
-        """Check if point is within widget bounds / Check karein kya point hadood mein hai"""
-        return (self.widget_bounds['x'] <= x <= self.widget_bounds['x'] + self.widget_bounds['width'] and
-                self.widget_bounds['y'] <= y <= self.widget_bounds['y'] + self.widget_bounds['height'])
-    
-    def _calculate_cursor_position(self, index_x, index_y, frame_width, frame_height):
-        """Calculate cursor position from hand landmark / Cursor ki position hisaab karein"""
-        # Normalize to 0-1 range
-        normalized_x = 1.0 - (index_x / frame_width)
-        normalized_y = index_y / frame_height
-        
-        # Map to screen coordinates
-        screen_x = self.widget_bounds['x'] + (normalized_x * self.widget_bounds['width'])
-        screen_y = self.widget_bounds['y'] + (normalized_y * self.widget_bounds['height'])
-        
-        # Apply smoothing
-        self.cursor_x = self.cursor_x * (1 - self.smoothing_factor) + screen_x * self.smoothing_factor
-        self.cursor_y = self.cursor_y * (1 - self.smoothing_factor) + screen_y * self.smoothing_factor
-        
-        # Clamp to bounds
-        self.cursor_x = max(self.widget_bounds['x'], 
-                           min(self.widget_bounds['x'] + self.widget_bounds['width'] - 1, self.cursor_x))
-        self.cursor_y = max(self.widget_bounds['y'], 
-                           min(self.widget_bounds['y'] + self.widget_bounds['height'] - 1, self.cursor_y))
-        
-        return self.cursor_x, self.cursor_y
-    
-    def _detect_pinch(self, hand_landmarks):
-        """Detect pinch gesture / Pinch gesture pehchanein"""
-        thumb = hand_landmarks.landmark[4]
-        index = hand_landmarks.landmark[8]
-        
-        distance = math.sqrt(
-            (thumb.x - index.x) ** 2 + (thumb.y - index.y) ** 2
+        self.drag_threshold_px = gestures_cfg.get('drag_threshold_px', 10)
+
+        # Pinch detection is normalised by hand size (distance wrist -> middle
+        # finger base), so it works the same whether the hand is near or far
+        # from the camera. Hysteresis avoids flicker at the boundary.
+        self.pinch_threshold = gestures_cfg.get('pinch_threshold', 0.35)
+        self.pinch_release_threshold = max(
+            self.pinch_threshold, gestures_cfg.get('pinch_release_threshold', 0.5)
         )
-        
-        pixel_distance = distance * 640
-        is_pinching = pixel_distance < self.pinch_threshold
-        return is_pinching, pixel_distance
-    
+        self.is_pinching = False
+
+        # Smoothing (0 = frozen, 1 = no smoothing)
+        self.smoothing_factor = min(1.0, max(0.05, gestures_cfg.get('smoothing', 0.5)))
+
+        # Window bounds
+        self.widget_bounds = {'x': 0, 'y': 0, 'width': screen_width, 'height': screen_height}
+
+    # ------------------------------------------------------------ public API
+    def set_widget_bounds(self, x, y, width, height):
+        """Set the screen area the cursor is confined to."""
+        self.widget_bounds = {'x': x, 'y': y, 'width': width, 'height': height}
+
     def start(self):
-        """Start gesture tracking / Tracking shuru karein"""
+        """Start gesture tracking thread."""
+        if self.running:
+            return
         self.running = True
-        self.thread = threading.Thread(target=self._track_loop, daemon=True)
+        self.thread = threading.Thread(target=self._track_loop, daemon=True, name="GestureTracker")
         self.thread.start()
-    
+
     def stop(self):
-        """Stop gesture tracking / Tracking band karein"""
+        """Stop tracking: stop the loop first, then release the camera."""
         self.running = False
+        if self.thread:
+            self.thread.join(timeout=3)
         if self.camera:
             self.camera.release()
-        if self.thread:
-            self.thread.join(timeout=2)
-    
+        if self.hands:
+            try:
+                self.hands.close()
+            except Exception:
+                pass
+
     def get_cursor_position(self):
-        """Get current cursor position / Cursor ki mojuda jagah lein"""
         return {'x': int(self.cursor_x), 'y': int(self.cursor_y)}
-    
+
+    # ------------------------------------------------------------ tracking
+    def _init_devices(self):
+        self.camera = CameraSystem(
+            use_oakd=self.camera_config.get('use_oakd', False),
+            width=self.camera_config.get('width', 640),
+            height=self.camera_config.get('height', 480),
+            device_id=self.camera_config.get('device_id', 0),
+        )
+        if not self.camera.is_open():
+            print("❌ Gesture control disabled: no camera available")
+            return False
+
+        self.hands = mp.solutions.hands.Hands(
+            static_image_mode=False,
+            max_num_hands=1,
+            min_detection_confidence=0.7,
+            min_tracking_confidence=0.5,
+        )
+        print("✅ Gesture tracking started")
+        return True
+
     def _track_loop(self):
-        """Main tracking loop / Bunyadi tracking loop"""
+        """Main tracking loop (background thread)."""
+        try:
+            if not self._init_devices():
+                self.running = False
+                return
+        except Exception as e:
+            print(f"❌ Gesture control init failed: {e}")
+            self.running = False
+            return
+
         while self.running:
             frame = self.camera.get_frame()
             if frame is None:
-                # print("⚠️ No frame captured")
                 time.sleep(0.01)
                 continue
-            
-            frame = cv2.flip(frame, 1)
-            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            
-            results = self.hands.process(frame_rgb)
-            
-            if results.multi_hand_landmarks:
-                for hand_landmarks in results.multi_hand_landmarks:
-                    self._process_hand(hand_landmarks, frame.shape)
-            else:
-                if self.pinch_state != 'idle':
-                   self._reset_pinch_state()
 
-            time.sleep(0.01)
+            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            frame_rgb.flags.writeable = False  # lets MediaPipe skip a copy
+            results = self.hands.process(frame_rgb)
+
+            if results.multi_hand_landmarks:
+                self.frames_without_hand = 0
+                self.hand_visible = True
+                self._process_hand(results.multi_hand_landmarks[0], frame.shape)
+            else:
+                self.frames_without_hand += 1
+                if self.pinch_state != 'idle':
+                    self._reset_pinch_state()
+                if self.hand_visible and self.frames_without_hand >= self.hand_lost_frames:
+                    self.hand_visible = False
+                    self.callback('hand_lost', {})
 
     def _process_hand(self, hand_landmarks, frame_shape):
-        """Process detected hand / Pakray gaye haath ko process karein"""
-        index_tip = hand_landmarks.landmark[8]
+        index_tip = hand_landmarks.landmark[INDEX_TIP]
         frame_height, frame_width = frame_shape[:2]
-        
+
         cursor_x, cursor_y = self._calculate_cursor_position(
-            index_tip.x * frame_width,
-            index_tip.y * frame_height,
-            frame_width,
-            frame_height
+            index_tip.x * frame_width, index_tip.y * frame_height, frame_width, frame_height
         )
-        
-        if self._is_point_in_bounds(cursor_x, cursor_y):
-            self.callback('cursor_move', {'x': int(cursor_x), 'y': int(cursor_y)})
-            
-            is_pinching, _ = self._detect_pinch(hand_landmarks)
-            self._handle_pinch_state(is_pinching, cursor_x, cursor_y)
-        else:
-            self._reset_pinch_state()
+        self.callback('cursor_move', {'x': int(cursor_x), 'y': int(cursor_y)})
+
+        is_pinching = self._detect_pinch(hand_landmarks)
+        self._handle_pinch_state(is_pinching, cursor_x, cursor_y)
+
+    def _calculate_cursor_position(self, index_x, index_y, frame_width, frame_height):
+        """Map the fingertip to screen space (mirrored, smoothed, clamped)."""
+        # Mirror horizontally once so the cursor moves like a reflection.
+        normalized_x = 1.0 - (index_x / frame_width)
+        normalized_y = index_y / frame_height
+
+        b = self.widget_bounds
+        screen_x = b['x'] + normalized_x * b['width']
+        screen_y = b['y'] + normalized_y * b['height']
+
+        a = self.smoothing_factor
+        self.cursor_x = self.cursor_x * (1 - a) + screen_x * a
+        self.cursor_y = self.cursor_y * (1 - a) + screen_y * a
+
+        self.cursor_x = max(b['x'], min(b['x'] + b['width'] - 1, self.cursor_x))
+        self.cursor_y = max(b['y'], min(b['y'] + b['height'] - 1, self.cursor_y))
+        return self.cursor_x, self.cursor_y
+
+    @staticmethod
+    def pinch_ratio(hand_landmarks):
+        """Thumb-tip to index-tip distance relative to palm size.
+
+        Roughly 0 when fingers touch and ~1 when the hand is open, independent
+        of how far the hand is from the camera.
+        """
+        lm = hand_landmarks.landmark
+        thumb, index, wrist, middle_mcp = lm[THUMB_TIP], lm[INDEX_TIP], lm[WRIST], lm[MIDDLE_MCP]
+        pinch_dist = math.hypot(thumb.x - index.x, thumb.y - index.y)
+        palm_size = math.hypot(wrist.x - middle_mcp.x, wrist.y - middle_mcp.y)
+        if palm_size < 1e-6:
+            return 1.0
+        return pinch_dist / palm_size
+
+    def _detect_pinch(self, hand_landmarks):
+        ratio = self.pinch_ratio(hand_landmarks)
+        if self.is_pinching:
+            if ratio > self.pinch_release_threshold:
+                self.is_pinching = False
+        elif ratio < self.pinch_threshold:
+            self.is_pinching = True
+        return self.is_pinching
 
     def _handle_pinch_state(self, is_pinching, cursor_x, cursor_y):
         """Manage pinch state transitions / Pinch state sambhalna"""
@@ -171,45 +219,34 @@ class GestureController:
             self.drag_start_x = cursor_x
             self.drag_start_y = cursor_y
             self.callback('pinch_start', {'x': int(cursor_x), 'y': int(cursor_y)})
-            print(f"✋ Pinch detected at ({int(cursor_x)}, {int(cursor_y)})")
-            
+
         elif is_pinching and self.pinch_state == 'pinching':
-            move_distance = math.sqrt(
-                (cursor_x - self.drag_start_x) ** 2 + 
-                (cursor_y - self.drag_start_y) ** 2
-            )
-            if move_distance > 10:
+            moved = math.hypot(cursor_x - self.drag_start_x, cursor_y - self.drag_start_y)
+            if moved > self.drag_threshold_px:
                 self.pinch_state = 'dragging'
                 self.callback('drag_start', {
-                    'x': int(cursor_x),
-                    'y': int(cursor_y),
-                    'start_x': int(self.drag_start_x),
-                    'start_y': int(self.drag_start_y)
+                    'x': int(cursor_x), 'y': int(cursor_y),
+                    'start_x': int(self.drag_start_x), 'start_y': int(self.drag_start_y),
                 })
-                
+
         elif is_pinching and self.pinch_state == 'dragging':
             self.callback('drag_move', {
-                'x': int(cursor_x),
-                'y': int(cursor_y),
+                'x': int(cursor_x), 'y': int(cursor_y),
                 'delta_x': int(cursor_x - self.drag_start_x),
-                'delta_y': int(cursor_y - self.drag_start_y)
+                'delta_y': int(cursor_y - self.drag_start_y),
             })
-            
+
         elif not is_pinching and self.pinch_state != 'idle':
-            was_dragging = (self.pinch_state == 'dragging')
+            was_dragging = self.pinch_state == 'dragging'
             self.pinch_state = 'idle'
-            self.dragged_widget = None
-            
             if was_dragging:
                 self.callback('drag_end', {'x': int(cursor_x), 'y': int(cursor_y)})
-                print(f"👆 Pinch released after drag")
             else:
                 self.callback('click', {'x': int(cursor_x), 'y': int(cursor_y)})
-                print(f"👆 Pinch released (click)")
 
     def _reset_pinch_state(self):
-        """Reset pinch state safely / Pinch state reset karein"""
+        """Hand left the frame mid-gesture: end whatever was in progress."""
         if self.pinch_state != 'idle':
             self.pinch_state = 'idle'
-            self.dragged_widget = None
+            self.is_pinching = False
             self.callback('drag_end', {'x': int(self.cursor_x), 'y': int(self.cursor_y)})

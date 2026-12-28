@@ -1,108 +1,139 @@
+"""AI assistant backend. Supports OpenAI, Google Gemini and a local Ollama server.
+
+All calls are blocking network requests, so process_query() must be called from
+a background thread (CommandProcessor does this), never from the Qt UI thread.
+"""
+
 try:
-    import openai
+    from openai import OpenAI
     OPENAI_AVAILABLE = True
 except ImportError:
     OPENAI_AVAILABLE = False
 
 try:
-    import google.generativeai as genai
+    from google import genai
+    from google.genai import types as genai_types
     GOOGLE_AVAILABLE = True
 except ImportError:
     GOOGLE_AVAILABLE = False
+
+import requests
+
+
+SYSTEM_PROMPT = (
+    "You are Richard, a helpful smart mirror assistant. "
+    "Answer directly and naturally in one or two short sentences, "
+    "because your reply is read aloud and shown on a mirror. "
+    "Do not say 'The AI says' or 'Here is the response'."
+)
+
+DEFAULT_MODELS = {
+    'openai': 'gpt-4o-mini',
+    'google': 'gemini-2.5-flash',
+    'ollama': 'llama3',
+}
+
 
 class AIAssistant:
     def __init__(self, config):
         """Initialize AI Assistant / AI Assistant shuru karein"""
         self.config = config
-        self.api_key = config.get('ai', {}).get('api_key', '')
-        self.model_name = config.get('ai', {}).get('model', 'gpt-3.5-turbo')
-        self.provider = config.get('ai', {}).get('provider', 'openai')
+        ai_cfg = config.get('ai', {})
+        self.provider = ai_cfg.get('provider', 'openai')
+        self.api_key = ai_cfg.get('api_key', '') or ''
+        self.model_name = ai_cfg.get('model') or DEFAULT_MODELS.get(self.provider, '')
+        self.ollama_url = ai_cfg.get('api_url', 'http://localhost:11434/api/generate')
         self.client = None
-        
+
+        if self.provider == 'ollama':
+            # No key needed; availability is checked per request.
+            self.client = True
+            print(f"✅ Ollama backend selected ({self.model_name} at {self.ollama_url})")
+            return
+
+        if not self._has_api_key():
+            print(f"⚠️ No API key for AI provider '{self.provider}' - AI Assistant disabled")
+            return
+
         if self.provider == 'google':
-             if not GOOGLE_AVAILABLE:
-                 print("⚠️ Google GenAI not available - Install 'google-generativeai'")
-                 return
-             if self.api_key and self.api_key != 'YOUR_OPENAI_API_KEY':
-                 try:
-                     genai.configure(api_key=self.api_key)
-                     self.model = genai.GenerativeModel('gemini-pro')
-                     self.client = True # Mark as active
-                     print("✅ Google Gemini Initialized")
-                 except Exception as e:
-                     print(f"Google AI error: {e}")
-        
+            if not GOOGLE_AVAILABLE:
+                print("⚠️ Google GenAI SDK not available - run: pip install google-genai")
+                return
+            try:
+                self.client = genai.Client(api_key=self.api_key)
+                print(f"✅ Google Gemini Initialized ({self.model_name})")
+            except Exception as e:
+                print(f"Google AI error: {e}")
+
         elif self.provider == 'openai':
             if not OPENAI_AVAILABLE:
-                print("⚠️ OpenAI not available - AI Assistant disabled")
+                print("⚠️ OpenAI SDK not available - run: pip install openai")
                 return
-            
-            if self.api_key and self.api_key != 'YOUR_OPENAI_API_KEY':
-                try:
-                    openai.api_key = self.api_key
-                    self.client = openai
-                    print("✅ OpenAI Initialized")
-                except Exception as e:
-                    print(f"AI Assistant initialization error: {e}")
-    
-    def process_query(self, query):
-        """Process a user query / User ka sawal hal karein"""
+            try:
+                self.client = OpenAI(api_key=self.api_key)
+                print(f"✅ OpenAI Initialized ({self.model_name})")
+            except Exception as e:
+                print(f"AI Assistant initialization error: {e}")
+        else:
+            print(f"⚠️ Unknown AI provider '{self.provider}' (use openai, google or ollama)")
+
+    def _has_api_key(self):
+        return bool(self.api_key) and not self.api_key.startswith('YOUR_')
+
+    @property
+    def available(self):
+        return self.client is not None
+
+    def process_query(self, query, extra_context=None):
+        """Process a user query (blocking). / User ka sawal hal karein"""
         if not self.client:
             return "AI Assistant not configured. Please add your API key."
-        
+
+        system_prompt = SYSTEM_PROMPT
+        if extra_context:
+            system_prompt = f"{SYSTEM_PROMPT}\n\nContext: {extra_context}"
+
         try:
             if self.provider == 'google':
-                 # System Prompt for Richard Persona / Richard ka kirdaar
-                 system_prompt = (
-                     "You are Richard, a helpful smart mirror assistant. "
-                     "Answer directly and naturally. "
-                     "Do NOT say 'The AI says' or 'Here is the response'. "
-                     "Be concise."
-                 )
-                 full_prompt = f"{system_prompt}\nUser: {query}\nRichard:"
-                 
-                 response = self.model.generate_content(full_prompt)
-                 return response.text
-                 
-            elif self.provider == 'openai':
-                response = self.client.ChatCompletion.create(
+                response = self.client.models.generate_content(
+                    model=self.model_name,
+                    contents=query,
+                    config=genai_types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        max_output_tokens=200,
+                        temperature=0.4,
+                    ),
+                )
+                return (response.text or "").strip() or "I didn't get a response."
+
+            if self.provider == 'openai':
+                response = self.client.chat.completions.create(
                     model=self.model_name,
                     messages=[
-                        {"role": "system", "content": "You are a helpful smart mirror assistant."},
-                        {"role": "user", "content": query}
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": query},
                     ],
-                    max_tokens=150
+                    max_tokens=200,
+                    temperature=0.4,
                 )
-                return response.choices[0].message.content
-                
-            elif self.provider == 'ollama':
-                import requests
-                import json
-                
-                url = self.config.get('ai', {}).get('api_url', 'http://localhost:11434/api/generate')
-                # Use model from config, default to llama3 as requested
-                model = self.config.get('ai', {}).get('model', 'llama3') 
-                
-                # System Prompt for Richard Persona (Ollama)
-                system_prompt = "You are Richard, a concise helpful assistant. Answer directly in first person and never say 'AI response'."
-                
-                # Construct payload as per user snippet
+                return (response.choices[0].message.content or "").strip()
+
+            if self.provider == 'ollama':
                 payload = {
-                    "model": model,
-                    "prompt": f"System: {system_prompt}\nUser: {query}\nAssistant:",
-                    "stream": False, # Ensure non-streaming for simple parsing
-                    "max_tokens": 512,
-                    "temperature": 0.2
+                    "model": self.model_name,
+                    "system": system_prompt,
+                    "prompt": query,
+                    "stream": False,
+                    "options": {"temperature": 0.2, "num_predict": 200},
                 }
-                
                 try:
-                    response = requests.post(url, json=payload, timeout=60)
+                    response = requests.post(self.ollama_url, json=payload, timeout=60)
                     response.raise_for_status()
                     data = response.json()
-                    # Parse response as per user snippet (result or response or content)
-                    return data.get("response", data.get("result", data.get("content", ""))).strip()
-                except Exception as e:
-                    return f"Ollama Connection Error: {e}"
-        except Exception as e:
-            return f"Error: {str(e)}"
+                    return (data.get("response") or "").strip() or "I didn't get a response."
+                except requests.RequestException as e:
+                    return f"Ollama connection error: {e}"
 
+            return "AI provider not supported."
+        except Exception as e:
+            return f"Error: {e}"

@@ -1,12 +1,13 @@
 @echo off
 echo Installing Smart Mirror Dependencies...
 echo.
-python -m pip install PyQt6
-python -m pip install mediapipe
-python -m pip install requests
-python -m pip install SpeechRecognition
-python -m pip install pyttsx3
+py -3.11 -m pip install --upgrade pip
+py -3.11 -m pip install -r requirements.txt
 echo.
-echo Installation complete!
+if not exist config.json (
+    copy config.example.json config.json
+    echo Created config.json from config.example.json - add your API keys to it.
+)
+echo.
+echo Installation complete! Run run.bat to start the mirror.
 pause
-

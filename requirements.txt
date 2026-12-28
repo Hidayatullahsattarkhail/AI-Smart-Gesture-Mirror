@@ -1,13 +1,23 @@
-opencv-python-headless
-mediapipe
-requests
-pillow
-openai
-# depthai  # Causes crash on macOS if OAK-D not present
+# Smart Mirror dependencies. Tested with Python 3.11 (MediaPipe wheels lag
+# behind the newest Python releases, so prefer 3.11 or 3.12).
+
+# UI
+PyQt6>=6.6
+
+# Computer vision / gestures
+opencv-python-headless>=4.8
+mediapipe>=0.10.9
 numpy<2.0
-PyQt6
+# depthai  # Optional: OAK-D camera support. Crashes on macOS if no OAK-D is attached.
+
+# Voice (offline speech recognition + text-to-speech)
+vosk>=0.3.45
 pyaudio
-vosk
-SpeechRecognition
 pyttsx3
-google-generativeai
+
+# Network
+requests>=2.31
+
+# AI assistant backends (install the one you use; all are optional)
+openai>=1.0
+google-genai>=1.0

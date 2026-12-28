@@ -1,109 +1,78 @@
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtCore import Qt, QPoint
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPainter, QColor, QPen, QBrush
 
+
 class VirtualCursor(QWidget):
-    """Virtual cursor overlay that displays within the widget window"""
-    
+    """Small overlay widget that is moved around instead of repainting the
+    whole screen on every camera frame. It never receives mouse events and
+    must be kept above the other widgets with raise_()."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
-        
-        self.x = 0
-        self.y = 0
-        self.visible = True
-        self.cursor_size = 40 
-        self.cursor_color = QColor(0, 255, 255, 200)  # Cyan
+
+        self.cursor_size = 40
+        self.cursor_color = QColor(0, 255, 255, 200)     # Cyan
         self.cursor_outline = QColor(255, 255, 255, 255)  # White
         self.is_pinching = False
-        
+
+        # Big enough for the enlarged pinch state plus crosshair.
+        self._box = int(self.cursor_size * 1.5) + 12
+        self.setFixedSize(self._box, self._box)
+        self.hide()
+
     def set_position(self, x, y):
-        """Update cursor position"""
-        self.x = x
-        self.y = y
-        self.update()
-    
+        """Centre the cursor on (x, y) in parent coordinates."""
+        self.move(int(x) - self._box // 2, int(y) - self._box // 2)
+
     def set_pinching(self, pinching):
-        """Set pinch state for visual feedback"""
-        self.is_pinching = pinching
-        self.update()
-    
+        if self.is_pinching != pinching:
+            self.is_pinching = pinching
+            self.update()
+
     def show_cursor(self):
-        """Show the cursor"""
-        self.visible = True
-        self.update()
-    
+        if not self.isVisible():
+            self.show()
+            self.raise_()
+
     def hide_cursor(self):
-        """Hide the cursor"""
-        self.visible = False
-        self.update()
-    
+        self.hide()
+
     def paintEvent(self, event):
-        """Draw the cursor"""
-        if not self.visible:
-            return
-        
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        
-        # If pinching, make it bigger and change color
+        cx = cy = self._box // 2
+
         if self.is_pinching:
-            size = int(self.cursor_size * 1.5)  # 50% bigger when pinching
-            outline_color = QColor(255, 0, 0, 255)  # Bright red when pinching
-            fill_color = QColor(255, 100, 100, 255)  # Light red fill
+            size = int(self.cursor_size * 1.5)
+            outline_color = QColor(255, 0, 0, 255)
+            fill_color = QColor(255, 100, 100, 255)
         else:
             size = self.cursor_size
             outline_color = self.cursor_outline
             fill_color = self.cursor_color
-        
-        # Draw outer circle (outline) - thicker for visibility
-        pen = QPen(outline_color, 4)
-        painter.setPen(pen)
-        painter.setBrush(QBrush(outline_color))
-        painter.drawEllipse(
-            int(self.x - size // 2),
-            int(self.y - size // 2),
-            size,
-            size
-        )
-        
-        # Draw inner circle (cursor)
-        pen = QPen(fill_color, 2)
-        painter.setPen(pen)
-        painter.setBrush(QBrush(fill_color))
-        inner_size = size - 8
-        painter.drawEllipse(
-            int(self.x - inner_size // 2),
-            int(self.y - inner_size // 2),
-            inner_size,
-            inner_size
-        )
-        
-        # Draw center dot - bigger for visibility
-        painter.setBrush(QBrush(outline_color))
-        dot_size = 8 if self.is_pinching else 6
-        painter.drawEllipse(
-            int(self.x - dot_size // 2),
-            int(self.y - dot_size // 2),
-            dot_size,
-            dot_size
-        )
-        
-        # Draw crosshair lines for better visibility
-        if not self.is_pinching:
-            pen = QPen(self.cursor_outline, 2)
-            painter.setPen(pen)
-            line_length = 15
-            # Horizontal line
-            painter.drawLine(
-                int(self.x - line_length), int(self.y),
-                int(self.x + line_length), int(self.y)
-            )
-            # Vertical line
-            painter.drawLine(
-                int(self.x), int(self.y - line_length),
-                int(self.x), int(self.y + line_length)
-            )
 
+        # Outer ring
+        painter.setPen(QPen(outline_color, 4))
+        painter.setBrush(QBrush(outline_color))
+        painter.drawEllipse(cx - size // 2, cy - size // 2, size, size)
+
+        # Inner disc
+        painter.setPen(QPen(fill_color, 2))
+        painter.setBrush(QBrush(fill_color))
+        inner = size - 8
+        painter.drawEllipse(cx - inner // 2, cy - inner // 2, inner, inner)
+
+        # Centre dot
+        painter.setBrush(QBrush(outline_color))
+        dot = 8 if self.is_pinching else 6
+        painter.drawEllipse(cx - dot // 2, cy - dot // 2, dot, dot)
+
+        # Crosshair when not pinching
+        if not self.is_pinching:
+            painter.setPen(QPen(self.cursor_outline, 2))
+            L = 15
+            painter.drawLine(cx - L, cy, cx + L, cy)
+            painter.drawLine(cx, cy - L, cx, cy + L)

@@ -1,142 +1,222 @@
-import webbrowser
 import datetime
-import os
+import queue
+import re
+import threading
+import webbrowser
+
 from PyQt6.QtCore import QObject, pyqtSignal
 
-class CommandProcessor(QObject):
-    # Signals to update UI / UI update karne ke liye signals
-    response_signal = pyqtSignal(str, str) # (User Text, Assistant Text)
-    action_signal = pyqtSignal(str, object) # (Action Name, Data)
 
-    def __init__(self, config, ai_assistant=None, weather_service=None):
+def _has_word(text, *words):
+    """True if any of `words` appears as a whole word/phrase in `text`.
+
+    Uses word boundaries so 'hi' does not match 'this' and 'day' does not
+    match 'today'.
+    """
+    pattern = r'\b(?:' + '|'.join(re.escape(w) for w in words) + r')\b'
+    return re.search(pattern, text) is not None
+
+
+class CommandProcessor(QObject):
+    """Turns recognised speech into a response and UI actions.
+
+    process() is non-blocking: it queues the text and a single worker thread
+    handles commands one at a time. Network calls (weather, AI) therefore never
+    run on the Qt UI thread. Results come back through Qt signals, which are
+    delivered on the UI thread automatically.
+    """
+
+    # (user text, display text, speech text)
+    response_signal = pyqtSignal(str, str, str)
+    # (action name, data)
+    action_signal = pyqtSignal(str, object)
+
+    SCREEN_CONTEXT = (
+        "The mirror screen currently shows: a large digital clock with the time and date, "
+        "a weather widget with the local temperature and conditions, a news widget with "
+        "today's headlines, an upcoming-events calendar, a notes pad, and a response banner "
+        "at the bottom for assistant replies."
+    )
+
+    def __init__(self, config, ai_assistant=None, weather_service=None, calendar_service=None):
         super().__init__()
         self.config = config
         self.ai_assistant = ai_assistant
         self.weather_service = weather_service
-        
+        self.calendar_service = calendar_service
+
+        self._queue = queue.Queue()
+        self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="CommandWorker")
+        self._worker.start()
+
+    # ------------------------------------------------------------ public API
     def process(self, text):
-        """Process user text and determine action / User ki baat samajhna"""
-        text = text.lower().strip()
+        """Queue a command for processing (returns immediately)."""
+        if text and text.strip():
+            self._queue.put(text)
+
+    def stop(self):
+        self._queue.put(None)
+
+    # ------------------------------------------------------------ worker
+    def _worker_loop(self):
+        while True:
+            text = self._queue.get()
+            if text is None:
+                break
+            try:
+                self._handle(text)
+            except Exception as e:
+                print(f"Command processing error: {e}")
+                self._respond(text, "Sorry, something went wrong.", "Error")
+
+    def _handle(self, raw_text):
+        """Determine intent and respond. Runs on the worker thread."""
+        text = raw_text.lower().strip()
         print(f"DEBUG: Processing '{text}'")
-        
-        # 1. Greetings / Salam dua
-        if any(word in text for word in ['hello', 'hi', 'hey']):
-            self._respond(text, "Hello! How can I help you?", "HiMirror: Hello!")
+        words = text.split()
+
+        # 1. Notes: write / add / take note <content>  (checked first so the
+        #    note content can contain any other keyword)
+        for trigger in ('write a note', 'write note', 'add a note', 'add note',
+                        'take a note', 'take note', 'make a note', 'note that', 'note'):
+            if trigger in text and (trigger != 'note' or text.startswith('note')):
+                note_content = text.split(trigger, 1)[1].strip(' :,-')
+                if note_content:
+                    self.action_signal.emit('add_note', note_content)
+                    self._respond(text, "Note saved.", "Note Saved")
+                else:
+                    self._respond(text, "What should I write?", "Empty Note")
+                return
+
+        if _has_word(text, 'notes', 'my notes') and _has_word(text, 'show', 'read', 'what', 'open'):
+            self.action_signal.emit('read_notes', None)
             return
 
-        # 2. Time & Date / Waqt aur Tareekh
-        if 'time' in text:
-            now = datetime.datetime.now().strftime("%I:%M %p")
-            self._respond(text, f"It is currently {now}", f"Time: {now}")
+        # 2. Weather (before date, because 'today' often appears in weather questions)
+        if _has_word(text, 'weather', 'temperature', 'forecast', 'raining', 'rain', 'sunny'):
+            self.action_signal.emit('show_weather', None)
+            self._respond_weather(text)
+            return
+
+        # 3. Time
+        if _has_word(text, 'time', 'clock', "o'clock"):
+            now = datetime.datetime.now().strftime("%I:%M %p").lstrip('0')
+            self._respond(text, f"It is {now}.", f"Time: {now}")
             self.action_signal.emit('show_clock', None)
             return
-            
-        if 'date' in text or 'day' in text:
+
+        # 4. Date
+        if _has_word(text, 'date', 'day', 'today', 'month', 'year'):
             now = datetime.datetime.now().strftime("%A, %B %d, %Y")
-            self._respond(text, f"Today is {now}", f"Date: {now}")
+            self._respond(text, f"Today is {now}.", f"Date: {now}")
             self.action_signal.emit('show_calendar', None)
             return
 
-        # 3. Weather / Mausam
-        if 'weather' in text or 'temperature' in text:
-            self.action_signal.emit('show_weather', None)
-            
-            # Get actual weather data / Asli mausam ka data lein
-            if self.weather_service:
-                weather_data = self.weather_service.get_current_weather()
-                temp = weather_data.get('temp', '--')
-                condition = weather_data.get('condition', 'Unknown')
-                city = weather_data.get('city', 'your location')
-                
-                # Format natural response / Qudrati jawab banaein
-                if temp != '--':
-                    speech_text = f"The current temperature in {city} is {temp} degrees with {condition}"
-                    display_text = f"{city}: {temp}°, {condition}"
-                else:
-                    speech_text = f"Weather information is currently unavailable. {condition}"
-                    display_text = f"Weather: {condition}"
-                
-                self._respond(text, speech_text, display_text)
+        # 5. Calendar / events
+        if _has_word(text, 'calendar', 'events', 'event', 'schedule', 'meeting', 'meetings', 'agenda'):
+            self.action_signal.emit('show_calendar', None)
+            self._respond_calendar(text)
+            return
+
+        # 6. News
+        if _has_word(text, 'news', 'headlines', 'headline'):
+            self.action_signal.emit('show_news', None)
+            self._respond(text, "Here is the latest news.", "Showing News")
+            return
+
+        # 7. Websites
+        if _has_word(text, 'open', 'launch', 'go to'):
+            if _has_word(text, 'youtube'):
+                self._open_website("https://youtube.com")
+                self._respond(text, "Opening YouTube.", "Opening YouTube...")
+                return
+            if _has_word(text, 'google'):
+                self._open_website("https://google.com")
+                self._respond(text, "Opening Google.", "Opening Google...")
+                return
+
+        # 8. Smart home (mock)
+        if _has_word(text, 'light', 'lights', 'lamp'):
+            if _has_word(text, 'off'):
+                self._respond(text, "Turning off the lights.", "Lights: OFF")
+            elif _has_word(text, 'on'):
+                self._respond(text, "Turning on the lights.", "Lights: ON")
             else:
-                self._respond(text, "Checking the weather for you...", "Checking Weather...")
+                self._respond(text, "Do you want the lights on or off?", "Lights: ?")
             return
 
-        # 4. Website Commands / Websites kholna
-        if 'open' in text:
-            if 'youtube' in text:
-                self._open_website("https://youtube.com", "Opening YouTube...")
-                self._respond(text, "Opening YouTube", "Opening YouTube...")
-                return
-            elif 'google' in text:
-                self._open_website("https://google.com", "Opening Google...")
-                self._respond(text, "Opening Google", "Opening Google...")
-                return
-            elif 'news' in text:
-                self.action_signal.emit('show_news', None)
-                self._respond(text, "Here is the latest news", "Opening News...")
-                return
-
-        # 5. Smart Home (Mock) / Smart Home control
-        if 'light' in text or 'lamp' in text:
-            if 'on' in text:
-                self._respond(text, "Turning on the lights", "Lights: ON")
-            elif 'off' in text:
-                self._respond(text, "Turning off the lights", "Lights: OFF")
+        # 9. What is on screen
+        if _has_word(text, 'screen', 'display', 'showing', 'see'):
+            if self.ai_assistant and self.ai_assistant.available:
+                response = self.ai_assistant.process_query(text, extra_context=self.SCREEN_CONTEXT)
+                self._respond(text, response, response)
+            else:
+                self._respond(text, self.SCREEN_CONTEXT, "Clock, Weather, News, Calendar, Notes")
             return
 
-        # 6. Notes / Notes likhna aur parhna
-        note_triggers = ['write note', 'add note', 'take note', 'note:']
-        for trigger in note_triggers:
-            if trigger in text:
-                note_content = text.split(trigger, 1)[1].strip()
-                if note_content:
-                    self.action_signal.emit('add_note', note_content)
-                    self._respond(text, "Note saved", "Note Saved")
-                    return
-                else:
-                    self._respond(text, "What should I write?", "Empty Note")
-                    return
-        
-        if 'show notes' in text or 'read notes' in text:
-            self.action_signal.emit('read_notes', None)
+        # 10. Greetings (only when the utterance is basically just a greeting)
+        if len(words) <= 4 and _has_word(text, 'hello', 'hi', 'hey', 'good morning',
+                                         'good afternoon', 'good evening', 'greetings'):
+            self._respond(text, "Hello! How can I help you?", "Hello!")
             return
-            
-        # 7. Screen Context / Screen par kya hai
-        if 'screen' in text or 'display' in text or 'showing' in text:
-            context = (
-                "The screen currently displays: "
-                "1. A large Digital Clock with the current Time and Date. "
-                "2. A Weather widget showing the local temperature and conditions. "
-                "3. A News ticker at the top showing 'TODAY'S BIG NEWS'. "
-                "4. A central area for Assistant interactions. "
+
+        # 11. Help
+        if _has_word(text, 'help', 'what can you do', 'commands'):
+            self._respond(
+                text,
+                "You can ask me about the time, the date, the weather, the news, your calendar, "
+                "or tell me to add a note. Anything else, I will ask the assistant.",
+                "Try: time, date, weather, news, calendar, add note ...",
             )
-            # Ask AI to describe it naturally
-            if self.ai_assistant:
-                response = self.ai_assistant.process_query(f"User asked: '{text}'. Context: {context}. Answer naturally as Richard.")
-                self._respond(text, response, response) # Show actual response, not placeholder
-            else:
-                self._respond(text, context, "Displaying Clock, Weather, News...")
             return
 
-        # 7. AI Fallback / AI Jawab dega
-        if text and self.ai_assistant:
-            # Send to AI Assistant
+        # 12. AI fallback
+        if self.ai_assistant and self.ai_assistant.available:
             response = self.ai_assistant.process_query(text)
-            self._respond(text, response, response) # Show actual response text
-        elif text:
+            self._respond(text, response, response)
+        else:
             self._respond(text, "I'm not sure how to help with that yet.", "Unknown Command")
-    
-    def _respond(self, user_text, speech_text, display_text):
-        """Send response to UI and TTS / Jawab dena"""
-        self.response_signal.emit(user_text, display_text)
-        # We also want to speak it. 
-        # The main controller will handle speaking based on 'response_signal' if needed, 
-        # but usually we emit a specific speech request. 
-        # For simplicty, let's assume the main loop handles speech queueing.
-        return speech_text
 
-    def _open_website(self, url, message):
-        """Open a URL in default browser / Website kholna"""
+    # ------------------------------------------------------------ helpers
+    def _respond_weather(self, text):
+        if not self.weather_service:
+            self._respond(text, "Weather is not configured.", "Weather unavailable")
+            return
+        # Blocking fetch is fine here: we're on the worker thread.
+        data = self.weather_service.fetch_now()
+        temp = data.get('temp', '--')
+        condition = data.get('condition', 'Unknown')
+        city = data.get('city', 'your location')
+        unit = data.get('unit', '°')
+        if temp != '--':
+            unit_word = "degrees"
+            self._respond(
+                text,
+                f"It is {temp} {unit_word} in {city} with {condition.lower()}.",
+                f"{city}: {temp}{unit}, {condition}",
+            )
+        else:
+            self._respond(text, f"Weather information is currently unavailable. {condition}.",
+                          f"Weather: {condition}")
+
+    def _respond_calendar(self, text):
+        if not self.calendar_service:
+            self._respond(text, "Calendar is not configured.", "Calendar unavailable")
+            return
+        events = self.calendar_service.get_events()
+        if not events:
+            self._respond(text, "You have no upcoming events.", "No upcoming events")
+            return
+        spoken = ", ".join(f"{e['title']} at {e['time']}" for e in events)
+        shown = " | ".join(f"{e['time']} {e['title']}" for e in events)
+        self._respond(text, f"You have {len(events)} upcoming events: {spoken}.", shown)
+
+    def _respond(self, user_text, speech_text, display_text):
+        """Send response to UI (display text) and TTS (speech text)."""
+        self.response_signal.emit(user_text, display_text, speech_text)
+
+    def _open_website(self, url):
         try:
             webbrowser.open(url)
         except Exception as e:
