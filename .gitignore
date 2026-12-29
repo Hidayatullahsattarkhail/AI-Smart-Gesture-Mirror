@@ -10,8 +10,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -43,3 +43,27 @@ config.json
 
 # VOSK models (large files)
 vosk-model-*/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+*.log
+
+# Local calendar data (copy from calendar_events.example.json)
+calendar_events.json
+
+# New engine / web UI
+node_modules/
+web/dist/
+mirror/server/static/
+data/
+models/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.env
+
+# Local music library (keep the README, ignore the songs)
+music/*
+!music/README.md

@@ -1,0 +1,105 @@
+{
+    "app": {
+        "name": "Smart Mirror",
+        "log_level": "INFO",
+        "language": "auto"
+    },
+    "server": {
+        "host": "0.0.0.0",
+        "port": 8765,
+        "open_browser": true,
+        "kiosk": true
+    },
+    "weather": {
+        "api_key": "YOUR_OPENWEATHERMAP_API_KEY",
+        "city": "Islamabad",
+        "units": "metric",
+        "update_interval_min": 10
+    },
+    "news": {
+        "api_key": "YOUR_NEWSAPI_KEY",
+        "source": "bbc-news",
+        "update_interval_min": 30
+    },
+    "calendar": {
+        "max_events": 5,
+        "lookahead_days": 7
+    },
+    "ai": {
+        "provider": "openai",
+        "api_key": "YOUR_OPENAI_API_KEY",
+        "model": "",
+        "api_url": "http://localhost:11434",
+        "persona_name": "Mirror"
+    },
+    "camera": {
+        "enabled": true,
+        "device_id": 0,
+        "width": 640,
+        "height": 480,
+        "fps": 30,
+        "use_oakd": false,
+        "mirror": true
+    },
+    "gestures": {
+        "enabled": true,
+        "smoothing": 0.5,
+        "pinch_threshold": 0.35,
+        "pinch_release_threshold": 0.5
+    },
+    "voice": {
+        "enabled": true,
+        "wake_word": "hey mirror",
+        "stt_engine": "whisper_local",
+        "whisper_model": "small",
+        "languages": [
+            "en",
+            "ur"
+        ],
+        "tts_engine": "edge",
+        "voices": {
+            "en": "en-US-AriaNeural",
+            "ur": "ur-PK-UzmaNeural"
+        },
+        "follow_up_seconds": 8,
+        "barge_in": true,
+        "sentence_streaming": true
+    },
+    "faces": {
+        "enabled": true,
+        "greet": true
+    },
+    "fitness": {
+        "enabled": true,
+        "posture_alerts": true,
+        "count_every": 5
+    },
+    "music": {
+        "enabled": true,
+        "backend": "auto",
+        "folder": "music",
+        "default_volume": 60,
+        "spotify": {
+            "client_id": "",
+            "client_secret": "",
+            "device_name": ""
+        }
+    },
+    "alarms": {
+        "enabled": true,
+        "ring_seconds": 120,
+        "snooze_minutes": 9,
+        "volume": 80
+    },
+    "briefing": {
+        "enabled": true,
+        "include_news": true,
+        "from_hour": 5,
+        "to_hour": 12
+    },
+    "ui": {
+        "theme": "aurora",
+        "show_motivation": true,
+        "clock_24h": true
+    }
+}
